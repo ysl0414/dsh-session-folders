@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="Session folders">
+  <path d="M5 18a5 5 0 0 1 5-5h13l7 8h21a5 5 0 0 1 5 5v27a5 5 0 0 1-5 5H10a5 5 0 0 1-5-5Z" fill="#3d86e0"/>
+  <rect x="18" y="27" width="28" height="19" rx="5" fill="#ffffff"/>
+  <path d="M25 46v5l7-5Z" fill="#ffffff"/>
+</svg>
