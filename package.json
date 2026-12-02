@@ -1,6 +1,6 @@
 {
   "name": "dsh-session-folders",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "private": true,
   "description": "Give every session its own folder inside the workspace, collect its uploads there, and remove the folder together with the session.",
   "type": "module",
