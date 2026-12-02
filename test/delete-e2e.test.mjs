@@ -231,11 +231,20 @@ const unknown = await invoke('/api/dsh-session-folders/delete', { sessionId: 'se
 check('deleting a session with no artifact is refused',
   unknown.status !== 200, JSON.stringify(unknown))
 
-// --- 4b. A live session is refused before any file is touched ---------------
-world.agents.set(survivorId, { id: survivorId })
+// --- 4b. A *running* session is refused before any file is touched ----------
+// DSH keeps an Agent object for every opened Session, so existence alone must
+// not block a deletion — only `status === 'running'` may.
+world.agents.set(survivorId, { id: survivorId, status: 'running' })
 const live = await invoke('/api/dsh-session-folders/delete', { sessionId: survivorId })
 check('a running session is refused', live.status !== 200, JSON.stringify(live))
 check('the running session artifact is untouched', existsSync(survivorDir), survivorDir)
+
+// An idle Agent must NOT block deletion: this is the case the sidebar hits for
+// almost every session, and refusing it made the feature unusable.
+world.agents.set(survivorId, { id: survivorId, status: 'idle' })
+const idle = await invoke('/api/dsh-session-folders/delete-preview', { sessionId: survivorId })
+check('an idle session is not reported as running',
+  idle.status === 200 && idle.json?.ok === true, JSON.stringify(idle))
 world.agents.delete(survivorId)
 
 // --- 5. A malformed id is rejected before any filesystem work ---------------
