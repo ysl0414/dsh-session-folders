@@ -1,0 +1,135 @@
+# 装到其他 DSH 上
+
+三种方式，按推荐顺序。任选其一即可。
+
+---
+
+## 方式一：插件设置里添加本地目录（最快，单机使用）
+
+适合：你自己的另一台电脑、同机另一个 DSH 实例。
+
+1. 把整个 `dsh-session-folders` 文件夹复制过去（放哪都行，不要放进 `.dsh` 目录内部）
+2. 打开 DSH → **设置 → 插件**
+3. 点击 **添加插件 / Add plugin**，选择刚复制的 `dsh-session-folders` 文件夹
+4. 插件列表里出现「会话文件夹」即成功
+5. **重启 DSH**（首次安装后建议重启，让 Host 与 Client 两侧都完成加载）
+
+验证：新建一个会话并发送一条消息，工作区根目录应出现 `会话-<标题>` 文件夹。
+
+---
+
+## 方式二：打包成 tgz，通过文件安装
+
+适合：发给别人，或跨网络传输。目录结构能完整保留。
+
+在一台装有 Node 的机器上，进入 `dsh-session-folders` 的**上一级**目录执行：
+
+```bash
+npm pack ./dsh-session-folders
+```
+
+得到 `dsh-session-folders-1.0.0.tgz`。对方收到后：
+
+```bash
+dsh plugin --profile <profile名> add ./dsh-session-folders-1.0.0.tgz
+```
+
+然后重启 DSH。
+
+> `npm pack` 会依据 `package.json` 里的 `files` 字段打包，只包含运行时必需文件（不含 `test/`）。这是期望行为。
+
+---
+
+## 方式三：放进 npm 私有仓库或 GitHub
+
+适合：团队内长期分发与版本管理。
+
+1. 把 `package.json` 里的 `"private": true` 改为 `false`
+2. 发布到你们的私有 registry，或推到一个 Git 仓库
+
+```bash
+# npm 私有源
+npm publish --registry https://<你们的registry>
+
+# 或直接用 git 地址安装
+dsh plugin --profile <profile名> add github:<用户名>/<仓库名>
+```
+
+别人安装：
+
+```bash
+dsh plugin --profile <profile名> add dsh-session-folders
+```
+
+---
+
+## 对方机器上的前置条件
+
+| 条件 | 说明 |
+|---|---|
+| DSH 版本 | `>= 0.2.2-rc.1 < 0.3.0`，已在 `package.json` 的 `engines.dsh` 中声明 |
+| 操作系统 | Windows / macOS / Linux 均可。代码只用 Node 内置模块（`fs/promises`、`path`、`os`），无原生依赖 |
+| Node | DSH 自带的即可，无需另装 |
+| 其他插件 | **不需要**。早期版本依赖 archive-manager，现已移除该依赖 |
+
+---
+
+## 安装后的默认行为
+
+- 新建会话 → 在该会话所属工作区根目录下创建 `会话-<标题>`
+- 会话第一次真正执行时 → 工作目录切入该文件夹
+- 上传的图片/文件 → 另存一份到文件夹内的 `上传文件/`
+- 右键会话 → 「删除会话与文件夹…」→ 二次确认后一并删除
+
+**注意**：右键菜单里的删除是**永久删除**，不走回收站，删除前请确认。
+
+---
+
+## 可调配置
+
+在 **设置 → 插件** 里找到「会话文件夹」，或直接改该插件行的 `config`：
+
+| 字段 | 默认 | 含义 |
+|---|---|---|
+| `enabled` | `true` | 总开关 |
+| `folderPrefix` | `会话-` | 文件夹名前缀 |
+| `moveWorkingDirectory` | `true` | 是否把工作目录切进文件夹 |
+| `collectUploads` | `true` | 是否收纳上传文件 |
+| `deleteFolderWithSession` | `true` | 删除会话时是否连带删文件夹 |
+| `maxRenames` | `20` | 随标题改名的次数上限 |
+
+---
+
+## 排错
+
+| 现象 | 检查 |
+|---|---|
+| 插件列表里看不到 | 确认选的是 `dsh-session-folders` 文件夹本身，不是它的上级目录；`package.json` 必须在该文件夹根下 |
+| 装了但没建文件夹 | 重启 DSH；确认会话所在工作区已登记；子代理会话不建文件夹（设计如此） |
+| 右键没有「删除会话与文件夹…」 | 需要重启 DSH 让 Client 半加载；确认插件处于启用状态 |
+| 删除报「找不到会话日志」 | 该会话的日志文件确实不存在，或持久化后端位置特殊。此时不会删除任何东西 |
+| 改了代码但没生效 | **必须重启 DSH**。DSH 用原生 ESM `import()`，模块缓存不重启清不掉；禁用/启用或重装都无效 |
+
+---
+
+## 想自己再改的话
+
+```
+dsh-session-folders/
+├── package.json          插件清单（bundle 声明 + client 声明）
+├── cordis.patch.yml      插入 Host 与 Client 两条行
+├── index.js              Host 半：建文件夹、切目录、收纳上传、删除联动
+├── client.js             Client 半：右键菜单项 + 确认弹窗
+├── locale/{zh,en}.json   插件标题、描述、详情页指针
+├── docs/                 详情页配图
+└── test/                 3 个测试套件，共 43 项断言
+```
+
+跑测试（需要 Node 24+）：
+
+```bash
+cd dsh-session-folders
+node test/folder-lifecycle.test.mjs    # 28 项：建/改名/收纳/子代理排除/删除联动
+node test/delete-e2e.test.mjs          # 15 项：端到端删除、误删防护、运行中拒绝
+node test/status-route.test.mjs        # 1 项：未鉴权请求被拒
+```
