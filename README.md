@@ -1,0 +1,107 @@
+# dsh-session-folders
+
+Every Session gets its own folder inside its Workspace; what the Session produces and what you upload lands there; deleting the Session permanently removes the folder with it.
+
+A DeepSeek Harness (DSH) plugin. 为每个会话在工作区内建立独立文件夹，收纳其产出与上传文件，并在删除会话时一并删除。
+
+## Install
+
+```bash
+# from a release tarball
+dsh plugin --profile <profile> add ./dsh-session-folders-1.0.0.tgz
+
+# or straight from this repository
+dsh plugin --profile <profile> add github:zbw/dsh-session-folders
+```
+
+Or in the app: **Settings → Plugins → Add plugin**, and pick this folder.
+
+**Restart DSH after installing.** The Host and Client halves both load at process start; DSH uses native ESM `import()`, so a module cache survives disable/enable and even reinstall — only a restart picks up new code.
+
+Requirements: DSH `>= 0.2.2-rc.1 < 0.3.0`. No other plugin is needed. Windows, macOS and Linux all work; the code uses only Node built-ins.
+
+See [INSTALL.md](INSTALL.md) for the long form, configuration and troubleshooting.
+
+## What it does
+
+| When | What happens |
+|---|---|
+| A Session is created | `会话-<title>` appears under its Workspace with an ownership marker `.dsh-session-folder.json` (an 8-character id stands in until a title exists) |
+| The Session's first model step | The working directory moves into that folder, so everything the Session writes lands inside; files you uploaded before it started are copied to `上传文件/` |
+| You attach an image or file | A copy is stored under `上传文件/` |
+| The Session gains a new title | The folder follows the rename (bounded by `maxRenames`) |
+| The Session already sits in a `会话-…` folder under its Workspace | That folder is claimed (marker written) instead of creating a `-2` sibling — so folders made by an earlier tool are reused rather than duplicated |
+| The title contains illegal characters | Sanitized into a legal directory name, avoiding Windows reserved names (`CON`, `NUL`, …) |
+
+## Why the directory moves at the first step, not at creation
+
+The folder is created eagerly, but the directory move waits for the first step. The sidebar reuses one blank placeholder Session per Workspace, and `createInWorkspace` only reuses it while `summary.cwd === workspace.path`; moving the directory at creation would retire that placeholder and leave one empty Session behind for every click on "new session". Creating the folder early satisfies "a folder per session" without that cost.
+
+## Deleting from the sidebar
+
+Right-click any Session in the sidebar and choose **删除会话与文件夹…**. A confirmation card shows the Session title, the exact folder path that will be removed, and how many files it holds — then deletes the Session log and the folder together.
+
+Order matters: the Session artifact is removed first, then the folder. If the artifact cannot be removed the call fails and the folder stays, so a half-deleted state cannot occur. A Session that still has a live Agent is refused outright.
+
+The Session-deletion half needs no other plugin. DSH itself has no public "delete a Session" API — `sessionPersistence` exposes only `create`/`open`/`stat`/`list`, and the Workspace registry only deletes Workspace registrations — so the plugin locates the JSONL artifact itself: a directory named after the Session id whose contents include a `session*.jsonl` log, under the persistence root. When a plugin that does provide `workspaceRegistry.deleteSession` is installed, that path is used instead, since it also clears projection caches and publishes the removal notice.
+
+## Deletion semantics
+
+Only permanent deletion triggers removal. Archiving just puts the Session away and can be undone, so its folder is kept.
+
+Before removing anything, every one of these must hold, otherwise the plugin skips the folder and logs a warning:
+
+1. the folder carries the marker file this plugin wrote;
+2. the marker names the exact Session being deleted;
+3. the folder is a direct child of a registered Workspace root (not deeper, not a symlink to somewhere else);
+4. the Session log is no longer in persistence.
+
+So a same-named folder you created yourself is never touched, and nothing outside your Workspaces is ever removed.
+
+### An important boundary: folders left over from an earlier run are kept
+
+"Session left the live registry" cannot distinguish three cases on its own: the Session was deleted, it was moved to another Workspace, or the Harness is shutting down. A move and a shutdown keep the Session log, and check 4 rejects both. But when the log is gone, the plugin still cannot prove the deletion happened **in this run** rather than before an earlier restart.
+
+So the plugin is deliberately conservative: **it only removes a folder it created or adopted in this process.** A folder left over from a previous run stays until you remove it yourself — or until that Session runs once here, at which point the plugin adopts the folder at its first step and deletion then cascades normally.
+
+The trade is intentional: extra disk is recoverable, deleting a project directory that is still in use is not.
+
+## Checking that it works
+
+The plugin is background-only and adds no buttons to the UI. The simplest check is the filesystem: open the Workspace in Explorer and look for `会话-<title>` folders, each with a `.dsh-session-folder.json` marker inside.
+
+There is also a read-only status route at `/api/dsh-session-folders/status`. It answers only requests that already pass the Harness connection gate — on a desktop build that means the authenticated browser, not a bare `curl` from a shell (which gets `401`, the same as the app's own root path). Use it from the page context if you need the machine-readable view; otherwise rely on the folder itself.
+
+## Configuration
+
+Edit `config` on the plugin's row in `cordis.patch.yml`:
+
+| Field | Type | Default | Meaning |
+|---|---|---|---|
+| `enabled` | boolean | `true` | Turns the whole plugin off, deletion cascade included |
+| `folderPrefix` | string | `会话-` | Prefix of generated folder names |
+| `moveWorkingDirectory` | boolean | `true` | Switch the Session's working directory into its folder |
+| `collectUploads` | boolean | `true` | Copy uploaded images and files into `上传文件/` |
+| `deleteFolderWithSession` | boolean | `true` | Remove the folder when the Session is permanently deleted |
+| `maxRenames` | number | `20` | Cap on title-driven folder renames per Session |
+
+With `moveWorkingDirectory: false` the plugin only creates folders and collects uploads; the Session keeps running at the Workspace root, so the other files it produces stay outside the folder.
+
+## Limitations
+
+- **New Sessions only.** Sessions that existed before the plugin was enabled have no folder; they get one at their next first step if they still sit at the Workspace root, and are otherwise left alone.
+- **A deletion only cascades within the same run.** See "folders left over from an earlier run".
+- **Upload copies cover image and file attachments in `user/message`.** Tool output and image offload are not copied — those files already land in the current working directory.
+- **The deletion cascade does not require any other plugin.** The sidebar's own delete entry, when some plugin provides one, goes through `workspaceRegistry.deleteSession`; the plugin uses that path when it exists and otherwise removes the located artifact itself and emits `api-session/removed`.
+- **The background cascade used to depend on that method and no longer does.** It now keys off the Session log disappearing from persistence, which is what a real deletion leaves behind; a move or a restart keeps the log and is therefore ignored.
+- **Renames are not atomic.** If the folder is held open (Explorer, a shell process inside it), the rename fails and is logged; the folder keeps its old name.
+- **Subagent Sessions get no folder.** They share their parent's directory, and a separate folder would cut their output off from the parent and clutter the Workspace with directories nobody reads. Their output stays in the parent's folder.
+
+## Troubleshooting
+
+| Symptom | Check |
+|---|---|
+| No folder appears | Is the Workspace registered (`workspaceRegistry.list()`)? Is the Session a subagent? Is the plugin row `enabled`? |
+| Folder exists but the working directory did not move | At creation the Session was not at the Workspace root; the plugin deliberately leaves that alone. Check `moveWorkingDirectory` |
+| Uploads are not in `上传文件/` | Did that message carry attachment blocks? Is the `attachments` service available (`fileHostPath`/`imageHostPath`)? |
+| The folder survives a deletion | It was archived, not deleted; the Harness restarted before that Session got its folder (see "folders left over from an earlier run"); or the marker was removed or altered — the plugin then skips removal by design and logs it |
