@@ -1,0 +1,15 @@
+# Dependencies
+node_modules/
+
+# Packed artifacts
+*.tgz
+
+# Editor and OS noise
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Logs
+*.log
