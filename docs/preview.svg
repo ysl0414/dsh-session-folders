@@ -1,0 +1,68 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="640" height="300" viewBox="0 0 640 300" role="img" aria-label="Left: a workspace listing several sessions. Right: one session's folder, holding an uploads folder with two files and another file beside it.">
+  <rect width="640" height="300" fill="#f7f9fc"/>
+
+  <!-- Workspace panel -->
+  <rect x="32" y="28" width="240" height="244" rx="12" fill="#ffffff" stroke="#d7dde7"/>
+  <g fill="#eef2f8" stroke="#cdd6e3">
+    <rect x="52" y="52" width="200" height="34" rx="7"/>
+    <rect x="52" y="96" width="200" height="34" rx="7"/>
+    <rect x="52" y="140" width="200" height="34" rx="7"/>
+    <rect x="52" y="184" width="200" height="34" rx="7"/>
+    <rect x="52" y="228" width="200" height="30" rx="7"/>
+  </g>
+  <!-- Folder glyph + content bars per row -->
+  <g fill="#3d86e0">
+    <path d="M64 62a3 3 0 0 1 3-3h6l3 4h9a3 3 0 0 1 3 3v10a3 3 0 0 1-3 3H67a3 3 0 0 1-3-3Z"/>
+    <path d="M64 106a3 3 0 0 1 3-3h6l3 4h9a3 3 0 0 1 3 3v10a3 3 0 0 1-3 3H67a3 3 0 0 1-3-3Z"/>
+    <path d="M64 150a3 3 0 0 1 3-3h6l3 4h9a3 3 0 0 1 3 3v10a3 3 0 0 1-3 3H67a3 3 0 0 1-3-3Z"/>
+    <path d="M64 194a3 3 0 0 1 3-3h6l3 4h9a3 3 0 0 1 3 3v10a3 3 0 0 1-3 3H67a3 3 0 0 1-3-3Z"/>
+  </g>
+  <g fill="#c3cedd">
+    <rect x="96" y="64" width="92" height="6" rx="3"/>
+    <rect x="96" y="108" width="120" height="6" rx="3"/>
+    <rect x="96" y="152" width="74" height="6" rx="3"/>
+    <rect x="96" y="196" width="104" height="6" rx="3"/>
+  </g>
+  <g fill="#9fb4cc">
+    <path d="M64 236a3 3 0 0 1 3-3h6l3 4h9a3 3 0 0 1 3 3v8a3 3 0 0 1-3 3H67a3 3 0 0 1-3-3Z"/>
+    <rect x="96" y="240" width="86" height="6" rx="3"/>
+  </g>
+
+  <!-- Session folder panel -->
+  <rect x="316" y="28" width="292" height="244" rx="12" fill="#ffffff" stroke="#d7dde7"/>
+  <rect x="336" y="48" width="252" height="26" rx="7" fill="#eef2f8" stroke="#cdd6e3"/>
+  <g fill="#c3cedd">
+    <rect x="352" y="58" width="86" height="6" rx="3"/>
+    <rect x="448" y="58" width="52" height="6" rx="3"/>
+  </g>
+
+  <!-- Uploads subfolder -->
+  <path d="M344 96a4 4 0 0 1 4-4h12l5 6h20a4 4 0 0 1 4 4v18a4 4 0 0 1-4 4h-37a4 4 0 0 1-4-4Z" fill="#3d86e0"/>
+  <rect x="402" y="100" width="70" height="7" rx="3.5" fill="#c3cedd"/>
+
+  <g fill="#f2f6fc" stroke="#cdd6e3">
+    <rect x="344" y="132" width="236" height="28" rx="7"/>
+    <rect x="344" y="168" width="236" height="28" rx="7"/>
+  </g>
+  <g fill="#9fb4cc">
+    <path d="M356 138h10v16h-10Z"/>
+    <path d="M356 174h10v16h-10Z"/>
+  </g>
+  <g fill="#c3cedd">
+    <rect x="378" y="140" width="104" height="6" rx="3"/>
+    <rect x="378" y="148" width="66" height="5" rx="2.5"/>
+    <rect x="378" y="176" width="86" height="6" rx="3"/>
+    <rect x="378" y="184" width="120" height="5" rx="2.5"/>
+  </g>
+
+  <!-- Other artifacts folder -->
+  <path d="M344 214a4 4 0 0 1 4-4h12l5 6h20a4 4 0 0 1 4 4v14a4 4 0 0 1-4 4h-37a4 4 0 0 1-4-4Z" fill="#9fb4cc"/>
+  <rect x="402" y="218" width="58" height="7" rx="3.5" fill="#c3cedd"/>
+  <rect x="344" y="244" width="150" height="16" rx="6" fill="#f2f6fc" stroke="#cdd6e3"/>
+
+  <!-- Deletion cue -->
+  <g stroke="#c96a5f" stroke-width="3" stroke-linecap="round" fill="none">
+    <path d="M560 214v20"/>
+    <path d="M560 246v2"/>
+  </g>
+</svg>
