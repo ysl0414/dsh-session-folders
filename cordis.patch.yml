@@ -1,0 +1,17 @@
+# Session folders: one folder per Session inside its Workspace.
+#
+# The Host row reads `workingDirectory`, `sessionPersistence`, `attachments`
+# and `workspaceRegistry` through `ctx.get()` with an undefined check, so this
+# bundle stays inactive instead of throwing in a profile that lacks them. It
+# declares no Config schema yet, so the tunables live in this row's `config`
+# and are validated by the plugin itself.
+#
+# Delete cascade: the plugin listens to the `api-session/removed` event, which
+# the Session controller emits from `session/disposed` and which the
+# archive-manager's permanent delete also publishes. It does NOT wrap
+# `workspaceRegistry.deleteSession`, and the cascade does not depend on that
+# method existing. Removal only happens when the Session is gone from
+# persistence AND this process created or adopted the folder; see index.js.
+- insert:
+    - id: session-folders
+      name: dsh-session-folders
