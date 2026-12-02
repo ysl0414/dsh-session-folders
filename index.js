@@ -894,10 +894,15 @@ export function apply(ctx, rawConfig) {
       if (found.length > 0) folder = found[0]
     }
 
-    // A Session that still has an open Agent cannot be deleted underneath it.
-    const live = ctx.get('agents')?.get?.(id)
-    if (live !== undefined && live !== null) {
-      throw new Error('该会话仍在运行，请先停止它或在侧栏关闭，然后再删除。')
+    // Refuse only while the Session is actually running a turn. Merely having a
+    // live Agent object is not running: DSH keeps an Agent around for every
+    // Session that has been opened, so checking existence would block almost
+    // every deletion. `agent/status` defines the real state as
+    // `'idle' | 'running'`.
+    const agent = ctx.get('agents')?.get?.(id)
+    const running = agent !== undefined && agent !== null && agent.status === 'running'
+    if (running) {
+      throw new Error('该会话正在执行中，请等它完成（或点停止）后再删除。')
     }
 
     const artifact = await locateSessionArtifact(id)
@@ -1102,117 +1107,139 @@ export function apply(ctx, rawConfig) {
     response.end(JSON.stringify(value))
   }
 
+  /**
+   * Register one route, taking the path over if a previous load of this plugin
+   * left a handler there.
+   *
+   * The Web server throws on a duplicate `(kind, path)`, which is right for two
+   * different features fighting over one URL. But a plugin reload is the same
+   * feature: DSH keeps modules in the ESM cache, so a reloaded generation can
+   * start while the previous generation's disposers are gone for good, leaving
+   * a stale handler that answers every request. Swallowing that error silently
+   * (as an earlier version did) meant the routes kept serving code nobody could
+   * update — which is exactly how a broken handler stayed live.
+   *
+   * So: release any handler already parked on this path, then register. The
+   * release reaches into the server's own route tables, which is the only way
+   * to displace a registration whose disposer was lost.
+   * @param {object} server - the Web server service.
+   * @param {string} path - exact route path.
+   * @param {(request: object, response: object) => unknown} handler - the handler.
+   * @returns {(() => void) | null} the disposer, or null when registration failed.
+   */
+  function claimRoute(server, path, handler) {
+    const release = () => {
+      // The service is a Cordis proxy; its own route tables live on the target.
+      let raw = server
+      try {
+        const original = Reflect.get(server, Symbol.for('cordis.original'))
+        if (original !== null && typeof original === 'object') raw = original
+      } catch {
+        raw = server
+      }
+      for (const key of ['exact', 'prefixes']) {
+        try {
+          const table = Reflect.get(raw, key)
+          if (table instanceof Map && table.has(path)) table.delete(path)
+        } catch {
+          // A server whose tables are shaped differently is not ours to touch.
+        }
+      }
+    }
+
+    release()
+    try {
+      return server.register({ kind: 'exact', path, handler })
+    } catch (error) {
+      warn(`路由 ${path} 注册失败：${String(error?.message ?? error)}`)
+      return null
+    }
+  }
+
   if (webServer !== undefined && typeof webServer.register === 'function') {
-    try {
-      disposers.push(webServer.register({
-        kind: 'exact',
-        path: ROOT_STATUS_PATH,
-        handler: (request, response) => {
-          if (request.method !== 'GET' && request.method !== 'HEAD') {
-            response.writeHead(405, { allow: 'GET, HEAD' })
-            response.end()
-            return
-          }
-          const rejected = rejectionOfRead(request)
-          if (rejected !== undefined) {
-            sendJson(response, rejected, { ok: false, error: '未通过鉴权。' })
-            return
-          }
-          const body = {
-            ok: true,
-            config,
-            trackedSessions: [...folders.entries()].map(([sessionId, entry]) => ({
-              sessionId,
-              folder: entry.folder,
-              root: entry.root,
-              renames: entry.renames,
-            })),
-            problems,
-          }
-          response.writeHead(200, {
-            'content-type': 'application/json; charset=utf-8',
-            'cache-control': 'no-store',
-          })
-          response.end(JSON.stringify(body, null, 2))
-        },
-      }))
-    } catch (error) {
-      ctx.logger?.info?.(
-        `[dsh-session-folders] status route unavailable (already registered): ${String(error?.message ?? error)}`,
-      )
-    }
+    const disposeStatus = claimRoute(webServer, ROOT_STATUS_PATH, (request, response) => {
+      if (request.method !== 'GET' && request.method !== 'HEAD') {
+        response.writeHead(405, { allow: 'GET, HEAD' })
+        response.end()
+        return
+      }
+      const rejected = rejectionOfRead(request)
+      if (rejected !== undefined) {
+        sendJson(response, rejected, { ok: false, error: '未通过鉴权。' })
+        return
+      }
+      const body = {
+        ok: true,
+        config,
+        trackedSessions: [...folders.entries()].map(([sessionId, entry]) => ({
+          sessionId,
+          folder: entry.folder,
+          root: entry.root,
+          renames: entry.renames,
+        })),
+        problems,
+      }
+      response.writeHead(200, {
+        'content-type': 'application/json; charset=utf-8',
+        'cache-control': 'no-store',
+      })
+      response.end(JSON.stringify(body, null, 2))
+    })
+    if (disposeStatus !== null) disposers.push(disposeStatus)
 
-    try {
-      disposers.push(webServer.register({
-        kind: 'exact',
-        path: PREVIEW_PATH,
-        handler: async (request, response) => {
-          if (request.method !== 'POST') {
-            response.writeHead(405, { allow: 'POST' })
-            response.end()
-            return
-          }
-          const rejected = rejectionOf(request)
-          if (rejected !== undefined) {
-            sendJson(response, rejected, { ok: false, error: '未通过鉴权或非同源请求。' })
-            return
-          }
-          const body = await readJsonBody(request)
-          if (typeof body?.sessionId !== 'string') {
-            sendJson(response, 400, { ok: false, error: '缺少 sessionId。' })
-            return
-          }
-          try {
-            sendJson(response, 200, { ok: true, preview: await describeDeletion(body.sessionId) })
-          } catch (error) {
-            sendJson(response, 400, { ok: false, error: String(error?.message ?? error) })
-          }
-        },
-      }))
-    } catch (error) {
-      ctx.logger?.info?.(
-        `[dsh-session-folders] delete-preview route unavailable: ${String(error?.message ?? error)}`,
-      )
-    }
+    const disposePreview = claimRoute(webServer, PREVIEW_PATH, async (request, response) => {
+      if (request.method !== 'POST') {
+        response.writeHead(405, { allow: 'POST' })
+        response.end()
+        return
+      }
+      const rejected = rejectionOf(request)
+      if (rejected !== undefined) {
+        sendJson(response, rejected, { ok: false, error: '未通过鉴权或非同源请求。' })
+        return
+      }
+      const body = await readJsonBody(request)
+      if (typeof body?.sessionId !== 'string') {
+        sendJson(response, 400, { ok: false, error: '缺少 sessionId。' })
+        return
+      }
+      try {
+        sendJson(response, 200, { ok: true, preview: await describeDeletion(body.sessionId) })
+      } catch (error) {
+        sendJson(response, 400, { ok: false, error: String(error?.message ?? error) })
+      }
+    })
+    if (disposePreview !== null) disposers.push(disposePreview)
 
-    try {
-      disposers.push(webServer.register({
-        kind: 'exact',
-        path: DELETE_PATH,
-        handler: async (request, response) => {
-          if (request.method !== 'POST') {
-            response.writeHead(405, { allow: 'POST' })
-            response.end()
-            return
-          }
-          const rejected = rejectionOf(request)
-          if (rejected !== undefined) {
-            sendJson(response, rejected, { ok: false, error: '未通过鉴权或非同源请求。' })
-            return
-          }
-          const body = await readJsonBody(request)
-          if (typeof body?.sessionId !== 'string') {
-            sendJson(response, 400, { ok: false, error: '缺少 sessionId。' })
-            return
-          }
-          // An unusable id is a bad request, not a server fault: reject it here
-          // so the caller can tell "you sent nonsense" from "deletion failed".
-          if (!isSafeId(body.sessionId)) {
-            sendJson(response, 400, { ok: false, error: '会话 ID 不合法。' })
-            return
-          }
-          try {
-            sendJson(response, 200, { ok: true, result: await deleteSessionAndFolder(body.sessionId) })
-          } catch (error) {
-            sendJson(response, 500, { ok: false, error: String(error?.message ?? error) })
-          }
-        },
-      }))
-    } catch (error) {
-      ctx.logger?.info?.(
-        `[dsh-session-folders] delete route unavailable: ${String(error?.message ?? error)}`,
-      )
-    }
+    const disposeDelete = claimRoute(webServer, DELETE_PATH, async (request, response) => {
+      if (request.method !== 'POST') {
+        response.writeHead(405, { allow: 'POST' })
+        response.end()
+        return
+      }
+      const rejected = rejectionOf(request)
+      if (rejected !== undefined) {
+        sendJson(response, rejected, { ok: false, error: '未通过鉴权或非同源请求。' })
+        return
+      }
+      const body = await readJsonBody(request)
+      if (typeof body?.sessionId !== 'string') {
+        sendJson(response, 400, { ok: false, error: '缺少 sessionId。' })
+        return
+      }
+      // An unusable id is a bad request, not a server fault: reject it here so
+      // the caller can tell "you sent nonsense" from "deletion failed".
+      if (!isSafeId(body.sessionId)) {
+        sendJson(response, 400, { ok: false, error: '会话 ID 不合法。' })
+        return
+      }
+      try {
+        sendJson(response, 200, { ok: true, result: await deleteSessionAndFolder(body.sessionId) })
+      } catch (error) {
+        sendJson(response, 500, { ok: false, error: String(error?.message ?? error) })
+      }
+    })
+    if (disposeDelete !== null) disposers.push(disposeDelete)
   }
 
   return () => {
