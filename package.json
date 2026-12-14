@@ -1,11 +1,11 @@
 {
   "name": "dsh-session-folders",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "private": true,
   "description": "Give every session its own folder inside the workspace, collect its uploads there, and remove the folder together with the session.",
   "type": "module",
   "engines": {
-    "dsh": ">=0.2.2-rc.1 <0.3.0-0"
+    "dsh": ">=0.2.2-rc.1"
   },
   "main": "index.js",
   "exports": {
@@ -35,7 +35,7 @@
   ],
   "license": "MIT",
   "peerDependencies": {
-    "@deepseek-ai/schemastery": "~3.19.0"
+    "@deepseek-ai/schemastery": ">=3.19.0"
   },
   "dsh": {
     "manifestVersion": 1,
