@@ -992,7 +992,7 @@ export function apply(ctx, rawConfig) {
   }))
 
   // Read-only status route, so "is it working?" has an answer without reading
-  // the Host log. GET only and loopback-only: it never mutates anything.
+  // the Host log. It accepts GET only and never mutates anything.
   //
   // Registration is guarded because the Web server rejects a second exact route
   // on the same path with a hard error. A reload can leave the previous Web
@@ -1002,244 +1002,264 @@ export function apply(ctx, rawConfig) {
   const ROOT_STATUS_PATH = '/api/dsh-session-folders/status'
   const PREVIEW_PATH = '/api/dsh-session-folders/delete-preview'
   const DELETE_PATH = '/api/dsh-session-folders/delete'
-  const webServer = ctx.get('webServer')
-
   /**
-   * Accept a request only when the Harness connection admits it.
+   * Register the three HTTP routes once the Web server is available.
    *
-   * These routes are registered on the Web server directly, so they do not pass
-   * through the `/api` channel's own gate. `ctx.connection.requestRejection`
-   * applies exactly that gate — Host authority checks plus the signed browser
-   * cookie — so an unauthenticated local process cannot drive them. Origin and
-   * JSON content type are checked on top, to keep a same-site form post from
-   * reaching a mutation.
-   * @param {object} request - the incoming request.
-   * @returns {401 | 403 | undefined} the rejection status, or undefined when admitted.
+   * DSH 0.3 can activate this plugin before `webServer` is provided, because
+   * the plugin only injects `connection`. A one-time `ctx.get('webServer')`
+   * therefore returned undefined and the routes were silently never
+   * registered — which is why the browser got a 404 from the `/api` fallback.
+   * A nested `ctx.inject` waits for the service instead; the direct read stays
+   * for unit tests and hosts whose context has no `inject`.
+   * @param {object | undefined} webServer - the Web server service.
+   * @returns {(() => void) | undefined} the disposer releasing all three routes.
    */
-  function rejectionOf(request) {
-    const connection = Reflect.get(ctx, 'connection') ?? ctx.get('connection')
-    let rejection
-    if (connection !== undefined && typeof connection.requestRejection === 'function') {
-      try {
-        rejection = connection.requestRejection({ headers: request.headers })
-      } catch {
-        return 401
-      }
-    } else {
-      // Without the connection service nothing can prove the caller is the
-      // browser this Host serves, so refuse rather than expose the route.
-      rejection = 401
-    }
-    if (rejection !== undefined) return rejection
-    const type = String(request.headers?.['content-type'] ?? '')
-    if (!type.toLowerCase().startsWith('application/json')) return 403
-    const site = request.headers?.['sec-fetch-site']
-    if (site !== undefined && site !== 'same-origin') return 403
-    const host = request.headers?.host
-    const origin = request.headers?.origin
-    if (typeof host !== 'string' || host === '') return 403
-    if (origin !== undefined) {
-      try {
-        if (new URL(origin).host !== host) return 403
-      } catch {
-        return 403
-      }
-    }
-    return undefined
-  }
+  function registerRoutes(webServer) {
+    if (webServer === undefined || typeof webServer.register !== 'function') return undefined
+    const routeDisposers = []
 
-  /**
-   * Read-only counterpart of {@link rejectionOf}: only the connection gate,
-   * with no JSON content-type requirement, since a GET carries no body.
-   * @param {object} request - the incoming request.
-   * @returns {401 | 403 | undefined} the rejection status, or undefined when admitted.
-   */
-  function rejectionOfRead(request) {
-    const connection = Reflect.get(ctx, 'connection') ?? ctx.get('connection')
-    if (connection === undefined || typeof connection.requestRejection !== 'function') return 401
-    try {
-      const r = connection.requestRejection({ headers: request.headers })
-      return r
-    } catch (e) {
-      return 401
-    }
-  }
-
-  /**
-   * Read a small JSON object body.
-   * @param {object} request - the incoming request.
-   * @returns {Promise<object | null>} the parsed body, or null.
-   */
-  function readJsonBody(request) {
-    return new Promise((resolveBody) => {
-      const chunks = []
-      let bytes = 0
-      request.on('data', (chunk) => {
-        const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)
-        bytes += buffer.length
-        if (bytes > 16 * 1024) return
-        chunks.push(buffer)
-      })
-      request.on('end', () => {
+    /**
+     * Refuse a caller that is not an admitted owner.
+     *
+     * DSH 0.3 moved route admission onto the Web server: a route declares
+     * `auth: 'required'` and receives the admitted Peer as the handler's third
+     * argument, replacing the removed `connection.requestRejection`. The older
+     * API had no Peer, so it is still consulted when no Peer is passed, and a
+     * caller that neither API can admit is refused. Origin and JSON content type
+     * are checked on top for mutations, so a same-site form post cannot drive a
+     * deletion even if the browser cookie would authenticate it.
+     * @param {object} request - the incoming request.
+     * @param {object | undefined} peer - the admitted Peer on DSH 0.3+.
+     * @param {boolean} requireJson - whether the body must be JSON.
+     * @returns {401 | 403 | undefined} the rejection status, or undefined when admitted.
+     */
+    function rejectionOf(request, peer, requireJson) {
+      if (peer !== undefined) {
+        if (peer?.principal?.kind !== 'owner') return 403
+      } else {
+        const connection = Reflect.get(ctx, 'connection') ?? ctx.get('connection')
+        if (connection === undefined || typeof connection.requestRejection !== 'function') return 401
+        let rejection
         try {
-          const parsed = JSON.parse(Buffer.concat(chunks).toString('utf8'))
-          resolveBody(parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : null)
+          rejection = connection.requestRejection({ headers: request.headers })
         } catch {
-          resolveBody(null)
+          return 401
         }
-      })
-      request.on('error', () => resolveBody(null))
-    })
-  }
-
-  /**
-   * Send a JSON response.
-   * @param {object} response - the outgoing response.
-   * @param {number} status - HTTP status.
-   * @param {unknown} value - JSON body.
-   * @returns {void}
-   */
-  function sendJson(response, status, value) {
-    response.writeHead(status, {
-      'content-type': 'application/json; charset=utf-8',
-      'cache-control': 'no-store',
-    })
-    response.end(JSON.stringify(value))
-  }
-
-  /**
-   * Register one route, taking the path over if a previous load of this plugin
-   * left a handler there.
-   *
-   * The Web server throws on a duplicate `(kind, path)`, which is right for two
-   * different features fighting over one URL. But a plugin reload is the same
-   * feature: DSH keeps modules in the ESM cache, so a reloaded generation can
-   * start while the previous generation's disposers are gone for good, leaving
-   * a stale handler that answers every request. Swallowing that error silently
-   * (as an earlier version did) meant the routes kept serving code nobody could
-   * update — which is exactly how a broken handler stayed live.
-   *
-   * So: release any handler already parked on this path, then register. The
-   * release reaches into the server's own route tables, which is the only way
-   * to displace a registration whose disposer was lost.
-   * @param {object} server - the Web server service.
-   * @param {string} path - exact route path.
-   * @param {(request: object, response: object) => unknown} handler - the handler.
-   * @returns {(() => void) | null} the disposer, or null when registration failed.
-   */
-  function claimRoute(server, path, handler) {
-    const release = () => {
-      // The service is a Cordis proxy; its own route tables live on the target.
-      let raw = server
-      try {
-        const original = Reflect.get(server, Symbol.for('cordis.original'))
-        if (original !== null && typeof original === 'object') raw = original
-      } catch {
-        raw = server
+        if (rejection !== undefined) return rejection
       }
-      for (const key of ['exact', 'prefixes']) {
-        try {
-          const table = Reflect.get(raw, key)
-          if (table instanceof Map && table.has(path)) table.delete(path)
-        } catch {
-          // A server whose tables are shaped differently is not ours to touch.
+      if (requireJson) {
+        const type = String(request.headers?.['content-type'] ?? '')
+        if (!type.toLowerCase().startsWith('application/json')) return 403
+        const site = request.headers?.['sec-fetch-site']
+        if (site !== undefined && site !== 'same-origin') return 403
+        const host = request.headers?.host
+        const origin = request.headers?.origin
+        if (typeof host !== 'string' || host === '') return 403
+        if (origin !== undefined) {
+          try {
+            if (new URL(origin).host !== host) return 403
+          } catch {
+            return 403
+          }
         }
       }
+      return undefined
     }
 
-    release()
-    try {
-      return server.register({ kind: 'exact', path, handler })
-    } catch (error) {
-      warn(`路由 ${path} 注册失败：${String(error?.message ?? error)}`)
-      return null
+    /**
+     * Read a small JSON object body.
+     * @param {object} request - the incoming request.
+     * @returns {Promise<object | null>} the parsed body, or null.
+     */
+    function readJsonBody(request) {
+      return new Promise((resolveBody) => {
+        const chunks = []
+        let bytes = 0
+        request.on('data', (chunk) => {
+          const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)
+          bytes += buffer.length
+          if (bytes > 16 * 1024) return
+          chunks.push(buffer)
+        })
+        request.on('end', () => {
+          try {
+            const parsed = JSON.parse(Buffer.concat(chunks).toString('utf8'))
+            resolveBody(parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : null)
+          } catch {
+            resolveBody(null)
+          }
+        })
+        request.on('error', () => resolveBody(null))
+      })
     }
-  }
 
-  if (webServer !== undefined && typeof webServer.register === 'function') {
-    const disposeStatus = claimRoute(webServer, ROOT_STATUS_PATH, (request, response) => {
-      if (request.method !== 'GET' && request.method !== 'HEAD') {
-        response.writeHead(405, { allow: 'GET, HEAD' })
-        response.end()
-        return
-      }
-      const rejected = rejectionOfRead(request)
-      if (rejected !== undefined) {
-        sendJson(response, rejected, { ok: false, error: '未通过鉴权。' })
-        return
-      }
-      const body = {
-        ok: true,
-        config,
-        trackedSessions: [...folders.entries()].map(([sessionId, entry]) => ({
-          sessionId,
-          folder: entry.folder,
-          root: entry.root,
-          renames: entry.renames,
-        })),
-        problems,
-      }
-      response.writeHead(200, {
+    /**
+     * Send a JSON response.
+     * @param {object} response - the outgoing response.
+     * @param {number} status - HTTP status.
+     * @param {unknown} value - JSON body.
+     * @returns {void}
+     */
+    function sendJson(response, status, value) {
+      response.writeHead(status, {
         'content-type': 'application/json; charset=utf-8',
         'cache-control': 'no-store',
       })
-      response.end(JSON.stringify(body, null, 2))
-    })
-    if (disposeStatus !== null) disposers.push(disposeStatus)
+      response.end(JSON.stringify(value))
+    }
 
-    const disposePreview = claimRoute(webServer, PREVIEW_PATH, async (request, response) => {
-      if (request.method !== 'POST') {
-        response.writeHead(405, { allow: 'POST' })
-        response.end()
-        return
+    /**
+     * Register one route, taking the path over if a previous load of this plugin
+     * left a handler there.
+     *
+     * The Web server throws on a duplicate `(kind, path)`, which is right for two
+     * different features fighting over one URL. But a plugin reload is the same
+     * feature: DSH keeps modules in the ESM cache, so a reloaded generation can
+     * start while the previous generation's disposers are gone for good, leaving
+     * a stale handler that answers every request. Swallowing that error silently
+     * (as an earlier version did) meant the routes kept serving code nobody could
+     * update — which is exactly how a broken handler stayed live.
+     *
+     * So: release any handler already parked on this path, then register. The
+     * release reaches into the server's own route tables, which is the only way
+     * to displace a registration whose disposer was lost.
+     * @param {object} server - the Web server service.
+     * @param {string} path - exact route path.
+     * @param {(request: object, response: object, peer?: object) => unknown} handler - the handler.
+     * @returns {(() => void) | null} the disposer, or null when registration failed.
+     */
+    function claimRoute(server, path, handler) {
+      const release = () => {
+        // The service is a Cordis proxy; its own route tables live on the target.
+        let raw = server
+        try {
+          const original = Reflect.get(server, Symbol.for('cordis.original'))
+          if (original !== null && typeof original === 'object') raw = original
+        } catch {
+          raw = server
+        }
+        for (const key of ['exact', 'prefixes']) {
+          try {
+            const table = Reflect.get(raw, key)
+            if (table instanceof Map && table.has(path)) table.delete(path)
+          } catch {
+            // A server whose tables are shaped differently is not ours to touch.
+          }
+        }
       }
-      const rejected = rejectionOf(request)
-      if (rejected !== undefined) {
-        sendJson(response, rejected, { ok: false, error: '未通过鉴权或非同源请求。' })
-        return
-      }
-      const body = await readJsonBody(request)
-      if (typeof body?.sessionId !== 'string') {
-        sendJson(response, 400, { ok: false, error: '缺少 sessionId。' })
-        return
-      }
-      try {
-        sendJson(response, 200, { ok: true, preview: await describeDeletion(body.sessionId) })
-      } catch (error) {
-        sendJson(response, 400, { ok: false, error: String(error?.message ?? error) })
-      }
-    })
-    if (disposePreview !== null) disposers.push(disposePreview)
 
-    const disposeDelete = claimRoute(webServer, DELETE_PATH, async (request, response) => {
-      if (request.method !== 'POST') {
-        response.writeHead(405, { allow: 'POST' })
-        response.end()
-        return
-      }
-      const rejected = rejectionOf(request)
-      if (rejected !== undefined) {
-        sendJson(response, rejected, { ok: false, error: '未通过鉴权或非同源请求。' })
-        return
-      }
-      const body = await readJsonBody(request)
-      if (typeof body?.sessionId !== 'string') {
-        sendJson(response, 400, { ok: false, error: '缺少 sessionId。' })
-        return
-      }
-      // An unusable id is a bad request, not a server fault: reject it here so
-      // the caller can tell "you sent nonsense" from "deletion failed".
-      if (!isSafeId(body.sessionId)) {
-        sendJson(response, 400, { ok: false, error: '会话 ID 不合法。' })
-        return
-      }
+      release()
       try {
-        sendJson(response, 200, { ok: true, result: await deleteSessionAndFolder(body.sessionId) })
+        // `auth: 'required'` is the DSH 0.3+ route policy; older servers ignore
+        // the field, and the handler's own fallback still gates them.
+        return server.register({ kind: 'exact', path, auth: 'required', handler })
       } catch (error) {
-        sendJson(response, 500, { ok: false, error: String(error?.message ?? error) })
+        warn(`路由 ${path} 注册失败：${String(error?.message ?? error)}`)
+        return null
       }
+    }
+
+      const disposeStatus = claimRoute(webServer, ROOT_STATUS_PATH, (request, response, peer) => {
+        if (request.method !== 'GET' && request.method !== 'HEAD') {
+          response.writeHead(405, { allow: 'GET, HEAD' })
+          response.end()
+          return
+        }
+        const rejected = rejectionOf(request, peer, false)
+        if (rejected !== undefined) {
+          sendJson(response, rejected, { ok: false, error: '未通过鉴权。' })
+          return
+        }
+        const body = {
+          ok: true,
+          config,
+          trackedSessions: [...folders.entries()].map(([sessionId, entry]) => ({
+            sessionId,
+            folder: entry.folder,
+            root: entry.root,
+            renames: entry.renames,
+          })),
+          problems,
+        }
+        response.writeHead(200, {
+          'content-type': 'application/json; charset=utf-8',
+          'cache-control': 'no-store',
+        })
+        response.end(JSON.stringify(body, null, 2))
+      })
+      if (disposeStatus !== null) routeDisposers.push(disposeStatus)
+
+      const disposePreview = claimRoute(webServer, PREVIEW_PATH, async (request, response, peer) => {
+        if (request.method !== 'POST') {
+          response.writeHead(405, { allow: 'POST' })
+          response.end()
+          return
+        }
+        const rejected = rejectionOf(request, peer, true)
+        if (rejected !== undefined) {
+          sendJson(response, rejected, { ok: false, error: '未通过鉴权或非同源请求。' })
+          return
+        }
+        const body = await readJsonBody(request)
+        if (typeof body?.sessionId !== 'string') {
+          sendJson(response, 400, { ok: false, error: '缺少 sessionId。' })
+          return
+        }
+        try {
+          sendJson(response, 200, { ok: true, preview: await describeDeletion(body.sessionId) })
+        } catch (error) {
+          sendJson(response, 400, { ok: false, error: String(error?.message ?? error) })
+        }
+      })
+      if (disposePreview !== null) routeDisposers.push(disposePreview)
+
+      const disposeDelete = claimRoute(webServer, DELETE_PATH, async (request, response, peer) => {
+        if (request.method !== 'POST') {
+          response.writeHead(405, { allow: 'POST' })
+          response.end()
+          return
+        }
+        const rejected = rejectionOf(request, peer, true)
+        if (rejected !== undefined) {
+          sendJson(response, rejected, { ok: false, error: '未通过鉴权或非同源请求。' })
+          return
+        }
+        const body = await readJsonBody(request)
+        if (typeof body?.sessionId !== 'string') {
+          sendJson(response, 400, { ok: false, error: '缺少 sessionId。' })
+          return
+        }
+        // An unusable id is a bad request, not a server fault: reject it here so
+        // the caller can tell "you sent nonsense" from "deletion failed".
+        if (!isSafeId(body.sessionId)) {
+          sendJson(response, 400, { ok: false, error: '会话 ID 不合法。' })
+          return
+        }
+        try {
+          sendJson(response, 200, { ok: true, result: await deleteSessionAndFolder(body.sessionId) })
+        } catch (error) {
+          sendJson(response, 500, { ok: false, error: String(error?.message ?? error) })
+        }
+      })
+      if (disposeDelete !== null) routeDisposers.push(disposeDelete)
+      return () => {
+        for (const dispose of routeDisposers.splice(0)) {
+          try {
+            dispose()
+          } catch {
+            // A disposal failure must not block the remaining teardown.
+          }
+        }
+      }
+  }
+
+  if (typeof ctx.inject === 'function') {
+    ctx.inject(['webServer'], (webCtx) => {
+      webCtx.effect(() => registerRoutes(webCtx.webServer), 'session-folders: routes')
     })
-    if (disposeDelete !== null) disposers.push(disposeDelete)
+  } else {
+    const disposeRoutes = registerRoutes(ctx.get('webServer'))
+    if (disposeRoutes !== undefined) disposers.push(disposeRoutes)
   }
 
   return () => {
@@ -1256,6 +1276,3 @@ export function apply(ctx, rawConfig) {
     pendingUploads.clear()
   }
 }
-
-
-

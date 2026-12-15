@@ -28,10 +28,10 @@
 npm pack ./dsh-session-folders
 ```
 
-得到 `dsh-session-folders-1.0.0.tgz`。对方收到后：
+得到 `dsh-session-folders-1.0.3.tgz`。对方收到后：
 
 ```bash
-dsh plugin --profile <profile名> add ./dsh-session-folders-1.0.0.tgz
+dsh plugin --profile <profile名> add ./dsh-session-folders-1.0.3.tgz
 ```
 
 然后重启 DSH。
@@ -67,7 +67,7 @@ dsh plugin --profile <profile名> add dsh-session-folders
 
 | 条件 | 说明 |
 |---|---|
-| DSH 版本 | `>= 0.2.2-rc.1 < 0.3.0`，已在 `package.json` 的 `engines.dsh` 中声明 |
+| DSH 版本 | `>= 0.2.2-rc.1`（含 0.3.x），已在 `package.json` 的 `engines.dsh` 中声明 |
 | 操作系统 | Windows / macOS / Linux 均可。代码只用 Node 内置模块（`fs/promises`、`path`、`os`），无原生依赖 |
 | Node | DSH 自带的即可，无需另装 |
 | 其他插件 | **不需要**。早期版本依赖 archive-manager，现已移除该依赖 |
@@ -110,6 +110,7 @@ dsh plugin --profile <profile名> add dsh-session-folders
 | 删除报「找不到会话日志」 | 该会话的日志文件确实不存在，或持久化后端位置特殊。此时不会删除任何东西 |
 | 改了代码但没生效 | **必须重启 DSH**。DSH 用原生 ESM `import()`，模块缓存不重启清不掉；禁用/启用或重装都无效 |
 | 右键删除提示「接口返回了非 JSON 响应（400）」 | 这是 1.0.0 的已知缺陷，1.0.1 已修复。原因是插件重载时旧路由未被释放，新路由注册失败（Web server 对重复路径直接抛错），于是一个坏掉的旧 handler 一直占着路径。1.0.1 会在注册前主动接管同路径，重载不再残留。升级后需重启 DSH |
+| 右键删除提示「接口返回了非 JSON 响应（404）」 | 1.0.2 在 DSH 0.3 上有两处不兼容，1.0.3 已修复：一是三条路由在插件激活时只读取一次 `webServer`，若当时该服务尚未就绪就永远不会注册，`/api` 回退会返回纯文本 `not found`（404）；二是路由未声明 `auth: 'required'`，仍调用 0.3 已移除的 `connection.requestRejection`。1.0.3 改为等 `webServer` 就绪后再注册，并迁移到 `auth: 'required'` + owner Peer 准入。升级后需重启 DSH |
 
 ---
 
@@ -123,7 +124,7 @@ dsh-session-folders/
 ├── client.js             Client 半：右键菜单项 + 确认弹窗
 ├── locale/{zh,en}.json   插件标题、描述、详情页指针
 ├── docs/                 详情页配图
-└── test/                 3 个测试套件，共 43 项断言
+└── test/                 5 个测试套件，共 60 项断言
 ```
 
 跑测试（需要 Node 24+）：
@@ -131,6 +132,8 @@ dsh-session-folders/
 ```bash
 cd dsh-session-folders
 node test/folder-lifecycle.test.mjs    # 28 项：建/改名/收纳/子代理排除/删除联动
-node test/delete-e2e.test.mjs          # 15 项：端到端删除、误删防护、运行中拒绝
+node test/delete-e2e.test.mjs          # 16 项：端到端删除、误删防护、运行中拒绝
 node test/status-route.test.mjs        # 1 项：未鉴权请求被拒
+node test/route-auth.test.mjs          # 5 项：owner Peer 准入、非 owner 拒绝
+node test/routes-deferred.test.mjs     # 10 项：webServer 就绪后再注册路由
 ```

@@ -112,7 +112,9 @@ const ctx = {
     if (name === 'attachments') return undefined
     if (name === 'agents') return { get: (id) => world.agents.get(String(id)) }
     if (name === 'connection') {
-      return { requestRejection: () => undefined }
+      // DSH 0.3 removed requestRejection; admission now arrives as the route
+      // handler's Peer argument, which `invoke` passes below.
+      return {}
     }
     if (name === 'webServer') return undefined
     if (name === 'sessionProjectionCache') return undefined
@@ -181,7 +183,8 @@ function invoke(path, body) {
         resolveP({ status, json: sent === '' ? null : JSON.parse(sent) })
       },
     }
-    Promise.resolve(handler(request, response)).then(() => undefined).catch(() => undefined)
+    const peer = { principal: { kind: 'owner' } }
+    Promise.resolve(handler(request, response, peer)).then(() => undefined).catch(() => undefined)
     const payload = Buffer.from(JSON.stringify(body), 'utf8')
     queueMicrotask(() => {
       listeners.get('data')?.(payload)

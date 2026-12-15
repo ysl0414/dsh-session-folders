@@ -8,7 +8,7 @@ A DeepSeek Harness (DSH) plugin. 为每个会话在工作区内建立独立文�
 
 ```bash
 # from a release tarball
-dsh plugin --profile <profile> add ./dsh-session-folders-1.0.0.tgz
+dsh plugin --profile <profile> add ./dsh-session-folders-1.0.3.tgz
 
 # or straight from this repository
 dsh plugin --profile <profile> add github:zbw/dsh-session-folders
@@ -18,7 +18,7 @@ Or in the app: **Settings → Plugins → Add plugin**, and pick this folder.
 
 **Restart DSH after installing.** The Host and Client halves both load at process start; DSH uses native ESM `import()`, so a module cache survives disable/enable and even reinstall — only a restart picks up new code.
 
-Requirements: DSH `>= 0.2.2-rc.1 < 0.3.0`. No other plugin is needed. Windows, macOS and Linux all work; the code uses only Node built-ins.
+Requirements: DSH `>= 0.2.2-rc.1`, including 0.3.x. No other plugin is needed. Windows, macOS and Linux all work; the code uses only Node built-ins.
 
 See [INSTALL.md](INSTALL.md) for the long form, configuration and troubleshooting.
 
@@ -41,7 +41,7 @@ The folder is created eagerly, but the directory move waits for the first step. 
 
 Right-click any Session in the sidebar and choose **删除会话与文件夹…**. A confirmation card shows the Session title, the exact folder path that will be removed, and how many files it holds — then deletes the Session log and the folder together.
 
-Order matters: the Session artifact is removed first, then the folder. If the artifact cannot be removed the call fails and the folder stays, so a half-deleted state cannot occur. A Session that still has a live Agent is refused outright.
+Order matters: the Session artifact is removed first, then the folder. If the artifact cannot be removed the call fails and the folder stays, so a half-deleted state cannot occur. A Session that is currently running a turn is refused; an idle Session that merely has an Agent object is not.
 
 The Session-deletion half needs no other plugin. DSH itself has no public "delete a Session" API — `sessionPersistence` exposes only `create`/`open`/`stat`/`list`, and the Workspace registry only deletes Workspace registrations — so the plugin locates the JSONL artifact itself: a directory named after the Session id whose contents include a `session*.jsonl` log, under the persistence root. When a plugin that does provide `workspaceRegistry.deleteSession` is installed, that path is used instead, since it also clears projection caches and publishes the removal notice.
 
@@ -70,7 +70,7 @@ The trade is intentional: extra disk is recoverable, deleting a project director
 
 The plugin is background-only and adds no buttons to the UI. The simplest check is the filesystem: open the Workspace in Explorer and look for `会话-<title>` folders, each with a `.dsh-session-folder.json` marker inside.
 
-There is also a read-only status route at `/api/dsh-session-folders/status`. It answers only requests that already pass the Harness connection gate — on a desktop build that means the authenticated browser, not a bare `curl` from a shell (which gets `401`, the same as the app's own root path). Use it from the page context if you need the machine-readable view; otherwise rely on the folder itself.
+There is also a read-only status route at `/api/dsh-session-folders/status`. It answers only requests that already pass the Harness connection gate — on a desktop build that means the authenticated browser, not a bare `curl` from a shell (which gets `401`, the same as the app's own root path). On DSH 0.3 the routes declare `auth: 'required'` and admit only an owner Peer. Use it from the page context if you need the machine-readable view; otherwise rely on the folder itself.
 
 ## Configuration
 
@@ -105,3 +105,4 @@ With `moveWorkingDirectory: false` the plugin only creates folders and collects 
 | Folder exists but the working directory did not move | At creation the Session was not at the Workspace root; the plugin deliberately leaves that alone. Check `moveWorkingDirectory` |
 | Uploads are not in `上传文件/` | Did that message carry attachment blocks? Is the `attachments` service available (`fileHostPath`/`imageHostPath`)? |
 | The folder survives a deletion | It was archived, not deleted; the Harness restarted before that Session got its folder (see "folders left over from an earlier run"); or the marker was removed or altered — the plugin then skips removal by design and logs it |
+| Delete reports a non-JSON `404` after a DSH upgrade | Fixed in 1.0.3. The routes were read once from `webServer` at activation, so when the service was not ready yet they were never mounted and `/api` answered `not found`; on DSH 0.3 the handlers also still called the removed `connection.requestRejection`. 1.0.3 waits for `webServer` and uses `auth: 'required'` + owner Peer. Restart DSH after installing 1.0.3. |
