@@ -8,7 +8,7 @@ A DeepSeek Harness (DSH) plugin. 为每个会话在工作区内建立独立文�
 
 ```bash
 # from a release tarball
-dsh plugin --profile <profile> add ./dsh-session-folders-1.0.3.tgz
+dsh plugin --profile <profile> add ./dsh-session-folders-1.0.4.tgz
 
 # or straight from this repository
 dsh plugin --profile <profile> add github:zbw/dsh-session-folders
@@ -106,3 +106,4 @@ With `moveWorkingDirectory: false` the plugin only creates folders and collects 
 | Uploads are not in `上传文件/` | Did that message carry attachment blocks? Is the `attachments` service available (`fileHostPath`/`imageHostPath`)? |
 | The folder survives a deletion | It was archived, not deleted; the Harness restarted before that Session got its folder (see "folders left over from an earlier run"); or the marker was removed or altered — the plugin then skips removal by design and logs it |
 | Delete reports a non-JSON `404` after a DSH upgrade | Fixed in 1.0.3. The routes were read once from `webServer` at activation, so when the service was not ready yet they were never mounted and `/api` answered `not found`; on DSH 0.3 the handlers also still called the removed `connection.requestRejection`. 1.0.3 waits for `webServer` and uses `auth: 'required'` + owner Peer. Restart DSH after installing 1.0.3. |
+| Delete reports `找不到该会话的日志文件` | Fixed in 1.0.4. On DSH 0.3 a just-created Session can be pending in memory (no on-disk log yet), and a Session deleted earlier can remain as a stale Workspace row. The plugin now flushes a pending Session before locating its log, and when persistence confirms the log is already gone it detaches the row from its Workspace and removes the plugin-owned folder instead of failing. |

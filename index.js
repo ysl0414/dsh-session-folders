@@ -639,6 +639,87 @@ export function apply(ctx, rawConfig) {
   }
 
   /**
+   * Remove one Session from every Workspace's durable membership list.
+   *
+   * `api-session/removed` only updates connected clients. The Workspace
+   * registry keeps its own `sessionIds`, and DSH 0.3 can keep a just-deleted
+   * live Session alive in memory, so a successful deletion otherwise leaves a
+   * ghost row that reappears and cannot be deleted a second time (its log is
+   * already gone). DSH's Workspace entities expose `detachSession`; call it on
+   * each one, where present, and ignore registries that do not offer it.
+   * @param {string} sessionId - the Session id to detach.
+   * @returns {Promise<void>} resolves after every attempt.
+   */
+  async function detachFromWorkspaces(sessionId) {
+    const registry = ctx.get('workspaceRegistry')
+    if (registry === undefined || typeof registry.list !== 'function') return
+    let items
+    try {
+      items = registry.list()
+    } catch {
+      return
+    }
+    for (const workspace of items) {
+      if (workspace === null || typeof workspace !== 'object') continue
+      if (typeof workspace.detachSession !== 'function') continue
+      try {
+        await workspace.detachSession(sessionId)
+      } catch (error) {
+        warn(`无法从工作区记录中移除会话 ${sessionId}: ${String(error?.message ?? error)}`, sessionId)
+      }
+    }
+  }
+
+  /**
+   * Whether a Session is still referenced by a live Agent, the Session store,
+   * or a Workspace membership list.
+   * @param {string} sessionId - the Session id to check.
+   * @param {object | undefined} agent - the live Agent already looked up.
+   * @returns {boolean} true when some in-memory reference still exists.
+   */
+  function sessionIsReferenced(sessionId, agent) {
+    if (agent !== undefined && agent !== null) return true
+    try {
+      if (ctx.get('sessions')?.get?.(sessionId) !== undefined) return true
+    } catch {
+      // Fall through to the other references.
+    }
+    try {
+      const registry = ctx.get('workspaceRegistry')
+      if (registry !== undefined && typeof registry.list === 'function') {
+        for (const workspace of registry.list()) {
+          if (Array.isArray(workspace?.sessionIds) && workspace.sessionIds.includes(sessionId)) return true
+          if (Array.isArray(workspace?.record?.sessionIds) && workspace.record.sessionIds.includes(sessionId)) return true
+        }
+      }
+    } catch {
+      // Fall through.
+    }
+    return false
+  }
+
+  /**
+   * Drop a Session's cached projection row and tell clients it is gone.
+   * @param {string} sessionId - the Session id to forget.
+   * @returns {Promise<void>} resolves after the best-effort cleanup.
+   */
+  async function forgetSession(sessionId) {
+    const projCache = ctx.get('sessionProjectionCache')
+    if (projCache !== undefined && typeof projCache.requireTable === 'function') {
+      try {
+        await projCache.requireTable().delete(sessionId)
+      } catch {
+        // A cache miss must not turn a completed deletion into a failure.
+      }
+    }
+    try {
+      ctx.emit('api-session/removed', sessionId)
+    } catch {
+      // A notification failure is logged, not fatal.
+    }
+  }
+
+  /**
    * Decide whether a removed Session was deleted rather than merely detached.
    * @param {string} sessionId - the Session that left the live registry.
    * @returns {Promise<boolean>} true when its log is gone from storage.
@@ -738,7 +819,7 @@ export function apply(ctx, rawConfig) {
    * folder belongs to it. Read-only: the confirmation dialog uses this so the
    * user sees the exact path before anything is deleted.
    * @param {string} sessionId - the Session to describe.
-   * @returns {Promise<{sessionId: string, folder: string | null, folderExists: boolean, files: number, archived: boolean}>} the preview.
+   * @returns {Promise<{sessionId: string, folder: string | null, folderExists: boolean, files: number, archived: boolean, logExists: boolean}>} the preview.
    */
   async function describeDeletion(sessionId) {
     const id = String(sessionId)
@@ -765,12 +846,24 @@ export function apply(ctx, rawConfig) {
     } catch {
       archived = false
     }
+    let logExists = false
+    try {
+      const persistence = ctx.get('sessionPersistence')
+      if (persistence !== undefined && typeof persistence.stat === 'function') {
+        const snapshot = await persistence.stat(id)
+        logExists = snapshot !== undefined && snapshot !== null
+      }
+    } catch {
+      logExists = false
+    }
+    if (!logExists) logExists = await locateSessionArtifact(id) !== null
     return {
       sessionId: id,
       folder,
       folderExists: folder !== null,
       files,
       archived,
+      logExists,
     }
   }
 
@@ -881,7 +974,7 @@ export function apply(ctx, rawConfig) {
    * directory that is gone. If the artifact cannot be removed the whole call
    * fails and the folder stays, so nothing is left half-deleted.
    * @param {string} sessionId - the Session to delete.
-   * @returns {Promise<{deleted: boolean, folderRemoved: boolean, folder: string | null, message: string}>} the outcome.
+   * @returns {Promise<{deleted: boolean, alreadyGone: boolean, folderRemoved: boolean, folder: string | null, message: string}>} the outcome.
    */
   async function deleteSessionAndFolder(sessionId) {
     const id = String(sessionId)
@@ -905,8 +998,49 @@ export function apply(ctx, rawConfig) {
       throw new Error('该会话正在执行中，请等它完成（或点停止）后再删除。')
     }
 
-    const artifact = await locateSessionArtifact(id)
-    if (artifact === null) {
+    const persistence = ctx.get('sessionPersistence')
+    let statFailed = false
+    let snapshot
+    if (persistence !== undefined && typeof persistence.stat === 'function') {
+      try {
+        snapshot = await persistence.stat(id)
+      } catch {
+        statFailed = true
+      }
+    } else {
+      statFailed = true
+    }
+
+    let artifact = await locateSessionArtifact(id)
+    if (artifact === null && snapshot !== undefined && snapshot !== null
+      && typeof persistence?.flush === 'function') {
+      // DSH 0.3's JSONL backend can defer materialization: a live session
+      // exists in persistence but has no on-disk location yet. Flush once so
+      // its artifact appears, then locate it the normal way.
+      try {
+        await persistence.flush()
+        artifact = await locateSessionArtifact(id)
+      } catch (error) {
+        warn(`会话 ${id} 写入后未能定位日志: ${String(error?.message ?? error)}`, id)
+      }
+    }
+
+    // A missing artifact is only a stale row when the persistence backend
+    // confirms it knows nothing about the Session. If stat failed, or still
+    // reports the Session, its log exists somewhere this plugin cannot reach:
+    // refuse rather than silently detaching a live row.
+    const alreadyGone = artifact === null && !statFailed
+      && (snapshot === undefined || snapshot === null)
+    if (artifact === null && !alreadyGone) {
+      throw new Error(
+        '找不到该会话的日志文件，未做任何删除。'
+        + '会话日志可能位于其它位置，或该会话已不存在。',
+      )
+    }
+    // An id that no live Session/Agent, Workspace membership, or owned folder
+    // refers to is a typo/unknown id — keep refusing it instead of turning
+    // every arbitrary id into an idempotent removal.
+    if (alreadyGone && folder === null && !sessionIsReferenced(id, agent)) {
       throw new Error(
         '找不到该会话的日志文件，未做任何删除。'
         + '会话日志可能位于其它位置，或该会话已不存在。',
@@ -919,7 +1053,7 @@ export function apply(ctx, rawConfig) {
     // the removal is announced through the same Host event.
     const registry = ctx.get('workspaceRegistry')
     let deletedByRegistry = false
-    if (typeof registry?.deleteSession === 'function') {
+    if (!alreadyGone && typeof registry?.deleteSession === 'function') {
       try {
         await registry.deleteSession(id)
         deletedByRegistry = true
@@ -928,28 +1062,20 @@ export function apply(ctx, rawConfig) {
       }
     }
 
-    if (!deletedByRegistry) {
+    if (alreadyGone) {
+      // The log is already gone; only the client list/Workspace membership
+      // and the plugin-owned folder can remain. Clear those below.
+    } else if (!deletedByRegistry) {
       try {
         await rm(artifact, { recursive: true, force: true, maxRetries: 2 })
       } catch (error) {
         throw new Error(`会话日志删除失败：${String(error?.message ?? error)}`)
       }
-      // Drop the cached projection row so the Session does not linger in lists.
-      const projCache = ctx.get('sessionProjectionCache')
-      if (projCache !== undefined && typeof projCache.requireTable === 'function') {
-        try {
-          await projCache.requireTable().delete(id)
-        } catch {
-          // A cache miss must not turn a completed deletion into a failure.
-        }
-      }
-      // Tell every client the Session is gone, exactly as the Host does.
-      try {
-        ctx.emit('api-session/removed', id)
-      } catch {
-        // A notification failure is logged, not fatal.
-      }
     }
+    if (alreadyGone || !deletedByRegistry) await forgetSession(id)
+    // A live Session can outlive its log and keep its Workspace membership, so
+    // detach on every successful path to stop the row from reappearing.
+    await detachFromWorkspaces(id)
 
     let folderRemoved = false
     if (folder !== null && config.deleteFolderWithSession) {
@@ -961,12 +1087,36 @@ export function apply(ctx, rawConfig) {
     }
 
     if (folderRemoved) {
-      return { deleted: true, folderRemoved: true, folder, message: '会话与文件夹均已删除。' }
+      return {
+        deleted: !alreadyGone,
+        alreadyGone,
+        folderRemoved: true,
+        folder,
+        message: alreadyGone
+          ? '该会话的日志已不存在；已清理工作区中的残留记录，并删除其文件夹。'
+          : '会话与文件夹均已删除。',
+      }
     }
     if (folder === null) {
-      return { deleted: true, folderRemoved: false, folder: null, message: '会话已删除；该会话没有由本插件管理的文件夹。' }
+      return {
+        deleted: !alreadyGone,
+        alreadyGone,
+        folderRemoved: false,
+        folder: null,
+        message: alreadyGone
+          ? '该会话的日志已不存在；已清理工作区中的残留记录。'
+          : '会话已删除；该会话没有由本插件管理的文件夹。',
+      }
     }
-    return { deleted: true, folderRemoved: false, folder, message: '会话已删除；文件夹未删除（已关闭该选项或校验未通过）。' }
+    return {
+      deleted: !alreadyGone,
+      alreadyGone,
+      folderRemoved: false,
+      folder,
+      message: alreadyGone
+        ? '该会话的日志已不存在；已清理工作区中的残留记录，但文件夹未删除（已关闭该选项或校验未通过）。'
+        : '会话已删除；文件夹未删除（已关闭该选项或校验未通过）。',
+    }
   }
 
   disposers.push(ctx.on('api-session/removed', (sessionId) => {

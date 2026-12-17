@@ -57,11 +57,36 @@ const plain = join(workspace, '会话-用户自己建的')
 await mkdir(plain, { recursive: true })
 await writeFile(join(plain, 'mine.txt'), 'mine\n', 'utf8')
 
+// A folder whose Session log was already removed: only the stale UI row and
+// this plugin-owned folder remain.
+const ghostId = 'session-e2e-ghost'
+const ghostFolder = join(workspace, '会话-已删除会话的残留')
+await mkdir(ghostFolder, { recursive: true })
+await writeFile(join(ghostFolder, 'keep.txt'), 'ghost\n', 'utf8')
+await writeFile(join(ghostFolder, '.dsh-session-folder.json'), JSON.stringify({
+  plugin: 'dsh-session-folders',
+  sessionId: ghostId,
+}), 'utf8')
+
 const calls = { deleted: [] }
+const detached = []
+const events = []
+const workspaceRecord = {
+  workspaceId: 'ws-1',
+  path: workspace,
+  title: 'Space',
+  sessionIds: [],
+  archivedSessionIds: [],
+  async detachSession(id) {
+    detached.push(String(id))
+    this.sessionIds = this.sessionIds.filter((candidate) => candidate !== String(id))
+  },
+}
 const world = {
-  workspaces: [{ workspaceId: 'ws-1', path: workspace, title: 'Space', sessionIds: [], archivedSessionIds: [] }],
+  workspaces: [workspaceRecord],
   goneSessions: new Set(),
   agents: new Map(),
+  pendingSessions: new Set(),
 }
 
 // A fake JSONL persistence root shaped like the real one:
@@ -80,7 +105,9 @@ await writeFile(join(survivorDir, 'session.v4.jsonl'), '{"type":"session"}\n', '
 
 const ctx = {
   logger: { info: () => {}, warn: () => {} },
-  emit: () => {},
+  emit(name, ...args) {
+    events.push([name, ...args])
+  },
   get(name) {
     if (name === 'workspaceRegistry') {
       // Deliberately NO deleteSession: this is the shipped behaviour, and the
@@ -90,11 +117,22 @@ const ctx = {
     if (name === 'sessionPersistence') {
       return {
         root: sessionsRoot,
+        // DSH 0.3 can hold a created Session in memory with no artifact yet.
+        // `flush()` materializes it, as the real JSONL backend does.
+        flush: async () => {
+          for (const pendingId of [...world.pendingSessions]) {
+            const dir = join(projectDir, pendingId)
+            await mkdir(dir, { recursive: true })
+            await writeFile(join(dir, 'session.v4.jsonl'), '{"type":"session"}\n', 'utf8')
+            world.pendingSessions.delete(pendingId)
+          }
+        },
         // Report the artifact the way the real backend does, so the primary
         // discovery strategy (snapshot.location.path) is exercised.
         stat: async (id) => {
           const key = String(id)
           if (world.goneSessions.has(key)) return undefined
+          if (world.pendingSessions.has(key)) return { revision: 'memory:1' }
           const dir = join(projectDir, key)
           if (!existsSync(dir)) return undefined
           return { location: { kind: 'jsonl', path: join(dir, 'session.v4.jsonl') } }
@@ -208,6 +246,10 @@ check('deletion answers ok', deletion.status === 200 && deletion.json?.ok === tr
 check('the session artifact is gone', !existsSync(artifactDir), artifactDir)
 check('a sibling session artifact survives', existsSync(survivorDir), survivorDir)
 check('the folder is gone', !existsSync(folder), folder)
+check('the deleted session is detached from the workspace', detached.includes(sessionId),
+  detached.join(','))
+check('the deleted session is announced as removed',
+  events.some(([name, id]) => name === 'api-session/removed' && id === sessionId), JSON.stringify(events))
 
 // --- 3. Nothing else was touched -------------------------------------------
 check("another session's folder survives", existsSync(foreign), (await readdirSafe(workspace)).join(','))
@@ -249,6 +291,49 @@ const idle = await invoke('/api/dsh-session-folders/delete-preview', { sessionId
 check('an idle session is not reported as running',
   idle.status === 200 && idle.json?.ok === true, JSON.stringify(idle))
 world.agents.delete(survivorId)
+
+// --- 4c. A stale row whose log is already gone can still be cleaned up ------
+workspaceRecord.sessionIds.unshift(ghostId)
+const ghostPreview = await invoke('/api/dsh-session-folders/delete-preview', { sessionId: ghostId })
+check('a stale session preview reports its missing log',
+  ghostPreview.status === 200 && ghostPreview.json?.preview?.logExists === false,
+  JSON.stringify(ghostPreview))
+check('a stale session preview still finds its owned folder',
+  ghostPreview.json?.preview?.folder === ghostFolder,
+  JSON.stringify(ghostPreview.json?.preview))
+
+const ghost = await invoke('/api/dsh-session-folders/delete', { sessionId: ghostId })
+check('deleting a stale session succeeds as a cleanup',
+  ghost.status === 200 && ghost.json?.ok === true && ghost.json?.result?.alreadyGone === true,
+  JSON.stringify(ghost))
+check('the stale session folder is removed', !existsSync(ghostFolder), ghostFolder)
+check('the stale session is detached from the workspace',
+  detached.includes(ghostId) && !workspaceRecord.sessionIds.includes(ghostId),
+  workspaceRecord.sessionIds.join(','))
+check('the stale session is announced as removed',
+  events.some(([name, id]) => name === 'api-session/removed' && id === ghostId), JSON.stringify(events))
+
+// --- 4d. A pending (not yet materialized) Session can still be deleted -----
+const pendingId = 'session-e2e-pending'
+const pendingFolder = join(workspace, '会话-尚未落盘的会话')
+await mkdir(pendingFolder, { recursive: true })
+await writeFile(join(pendingFolder, '.dsh-session-folder.json'), JSON.stringify({
+  plugin: 'dsh-session-folders',
+  sessionId: pendingId,
+}), 'utf8')
+world.pendingSessions.add(pendingId)
+workspaceRecord.sessionIds.unshift(pendingId)
+const pendingPreview = await invoke('/api/dsh-session-folders/delete-preview', { sessionId: pendingId })
+check('a pending session is still reported as existing',
+  pendingPreview.status === 200 && pendingPreview.json?.preview?.logExists === true,
+  JSON.stringify(pendingPreview))
+const pending = await invoke('/api/dsh-session-folders/delete', { sessionId: pendingId })
+check('a pending session is flushed and deleted',
+  pending.status === 200 && pending.json?.result?.deleted === true && pending.json?.result?.alreadyGone === false,
+  JSON.stringify(pending))
+check('the pending session artifact is gone', !existsSync(join(projectDir, pendingId)),
+  join(projectDir, pendingId))
+check('the pending session folder is gone', !existsSync(pendingFolder), pendingFolder)
 
 // --- 5. A malformed id is rejected before any filesystem work ---------------
 const bad = await invoke('/api/dsh-session-folders/delete', { sessionId: '../../Windows' })

@@ -186,6 +186,7 @@ window.__ModuleLoader__.load({
       const title = target.title || target.sessionId
       const folder = preview?.folder ?? null
       const files = preview?.files ?? 0
+      const logMissing = preview !== null && preview.logExists === false
 
       return h('div', {
         style: styles.backdrop,
@@ -208,6 +209,10 @@ window.__ModuleLoader__.load({
             h('p', { style: styles.label }, '将被删除的文件夹'),
             h('p', { style: styles.path }, folder),
             h('p', { style: styles.label }, `其中包含 ${files} 个文件${files >= 10000 ? '（已达统计上限）' : ''}`)),
+        logMissing
+          ? h('p', { style: styles.warning },
+            '该会话的日志文件已不存在，确认后只会清理残留的列表记录和由本插件管理的文件夹。')
+          : null,
         h('p', { style: styles.warning }, '会话日志与文件夹都将从磁盘移除，恢复只能依靠你自己的备份。'),
         error === null ? null : h('p', { style: styles.error, role: 'alert' }, error),
         h('div', { style: styles.footer },

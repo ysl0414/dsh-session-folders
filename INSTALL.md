@@ -28,10 +28,10 @@
 npm pack ./dsh-session-folders
 ```
 
-得到 `dsh-session-folders-1.0.3.tgz`。对方收到后：
+得到 `dsh-session-folders-1.0.4.tgz`。对方收到后：
 
 ```bash
-dsh plugin --profile <profile名> add ./dsh-session-folders-1.0.3.tgz
+dsh plugin --profile <profile名> add ./dsh-session-folders-1.0.4.tgz
 ```
 
 然后重启 DSH。
@@ -111,6 +111,7 @@ dsh plugin --profile <profile名> add dsh-session-folders
 | 改了代码但没生效 | **必须重启 DSH**。DSH 用原生 ESM `import()`，模块缓存不重启清不掉；禁用/启用或重装都无效 |
 | 右键删除提示「接口返回了非 JSON 响应（400）」 | 这是 1.0.0 的已知缺陷，1.0.1 已修复。原因是插件重载时旧路由未被释放，新路由注册失败（Web server 对重复路径直接抛错），于是一个坏掉的旧 handler 一直占着路径。1.0.1 会在注册前主动接管同路径，重载不再残留。升级后需重启 DSH |
 | 右键删除提示「接口返回了非 JSON 响应（404）」 | 1.0.2 在 DSH 0.3 上有两处不兼容，1.0.3 已修复：一是三条路由在插件激活时只读取一次 `webServer`，若当时该服务尚未就绪就永远不会注册，`/api` 回退会返回纯文本 `not found`（404）；二是路由未声明 `auth: 'required'`，仍调用 0.3 已移除的 `connection.requestRejection`。1.0.3 改为等 `webServer` 就绪后再注册，并迁移到 `auth: 'required'` + owner Peer 准入。升级后需重启 DSH |
+| 右键删除提示「找不到该会话的日志文件」 | 1.0.4 已修复。DSH 0.3 新建的会话可能暂时只在内存中（尚未落盘），插件现在会先 flush 让它落盘再删除；如果日志此前已经被删掉、只剩工作区里的残留列表行，则不再报错，而是把该行从工作区成员中移除，并删除插件管理的文件夹。升级后需重启 DSH |
 
 ---
 
@@ -124,7 +125,7 @@ dsh-session-folders/
 ├── client.js             Client 半：右键菜单项 + 确认弹窗
 ├── locale/{zh,en}.json   插件标题、描述、详情页指针
 ├── docs/                 详情页配图
-└── test/                 5 个测试套件，共 60 项断言
+└── test/                 5 个测试套件，共 72 项断言
 ```
 
 跑测试（需要 Node 24+）：
@@ -132,7 +133,7 @@ dsh-session-folders/
 ```bash
 cd dsh-session-folders
 node test/folder-lifecycle.test.mjs    # 28 项：建/改名/收纳/子代理排除/删除联动
-node test/delete-e2e.test.mjs          # 16 项：端到端删除、误删防护、运行中拒绝
+node test/delete-e2e.test.mjs          # 28 项：端到端删除、误删防护、运行中拒绝、残留行与待落盘会话
 node test/status-route.test.mjs        # 1 项：未鉴权请求被拒
 node test/route-auth.test.mjs          # 5 项：owner Peer 准入、非 owner 拒绝
 node test/routes-deferred.test.mjs     # 10 项：webServer 就绪后再注册路由
