@@ -53,6 +53,9 @@ const ctx = {
     return callback()
   },
   inject(deps, callback) {
+    // This suite exercises the webServer injection. The prompt service is
+    // covered separately in test/containment.test.mjs.
+    if (!deps.includes('webServer')) return () => {}
     check('the plugin waits for webServer', deps.includes('webServer'), JSON.stringify(deps))
     deferred.push(callback)
     // Like a real Cordis child fiber: the effects its callback registers are

@@ -1,14 +1,14 @@
 # dsh-session-folders
 
-Every Session gets its own folder inside its Workspace; what the Session produces and what you upload lands there; deleting the Session permanently removes the folder with it.
+Every Session gets its own folder inside its Workspace; the Session works inside it and is told to keep every file it produces — downloads, exports and temporary files included — there; deleting the Session permanently removes the folder with it.
 
-A DeepSeek Harness (DSH) plugin. 为每个会话在工作区内建立独立文件夹，收纳其产出与上传文件，并在删除会话时一并删除。
+A DeepSeek Harness (DSH) plugin. 为每个会话在工作区内建立独立文件夹，把它的工作目录、文件策略与产出都收进这个文件夹（包括下载、导出和临时文件），并在删除会话时一并删除。
 
 ## Install
 
 ```bash
 # from a release tarball
-dsh plugin --profile <profile> add ./dsh-session-folders-1.0.4.tgz
+dsh plugin --profile <profile> add ./dsh-session-folders-1.0.5.tgz
 
 # or straight from this repository
 dsh plugin --profile <profile> add github:zbw/dsh-session-folders
@@ -27,7 +27,7 @@ See [INSTALL.md](INSTALL.md) for the long form, configuration and troubleshootin
 | When | What happens |
 |---|---|
 | A Session is created | `会话-<title>` appears under its Workspace with an ownership marker `.dsh-session-folder.json` (an 8-character id stands in until a title exists) |
-| The Session's first model step | The working directory moves into that folder, so everything the Session writes lands inside; files you uploaded before it started are copied to `上传文件/` |
+| The Session's first model step | The working directory moves into that folder (from anywhere, including another directory or an outside directory); a Session at `danger-full-access` is tightened to `workspace-write` (a `read-only` Session stays read-only); a standing system-prompt rule tells the model to keep generated, downloaded, exported and temporary files inside; files uploaded before the step are copied to `上传文件/` |
 | You attach an image or file | A copy is stored under `上传文件/` |
 | The Session gains a new title | The folder follows the rename (bounded by `maxRenames`) |
 | The Session already sits in a `会话-…` folder under its Workspace | That folder is claimed (marker written) instead of creating a `-2` sibling — so folders made by an earlier tool are reused rather than duplicated |
@@ -36,6 +36,15 @@ See [INSTALL.md](INSTALL.md) for the long form, configuration and troubleshootin
 ## Why the directory moves at the first step, not at creation
 
 The folder is created eagerly, but the directory move waits for the first step. The sidebar reuses one blank placeholder Session per Workspace, and `createInWorkspace` only reuses it while `summary.cwd === workspace.path`; moving the directory at creation would retire that placeholder and leave one empty Session behind for every click on "new session". Creating the folder early satisfies "a folder per session" without that cost.
+
+## Keeping every file inside the Session folder
+
+The plugin uses two layers together, because a working-directory switch alone is only advisory:
+
+1. **Directory and DSH file policy.** At the first step the working directory moves into the Session's folder, and the effective sandbox mode is read. If it is `danger-full-access`, the plugin appends `sandbox/mode: workspace-write` for that Session — after confirming the directory is inside the folder. `workspace-write` is left as it is, and `read-only` is never loosened. Subagents normally inherit the parent's directory and override; the plugin re-checks them at their first step.
+2. **A standing prompt rule.** A dynamic system-prompt context names the exact folder and instructs the model to keep generated, downloaded, copied, exported, extracted, converted and intermediate files there, including temporary files and directories (by pointing `TEMP`/`TMP`/`TMPDIR` at a temporary subfolder inside the Session folder). When a task needs an existing file from outside, the rule asks the user to copy it in rather than writing around the restriction.
+
+This is strong containment, not an absolute OS jail. DSH's `workspace-write` may still allow platform temporary areas, and a program that ignores its working directory and writes a fixed external path cannot be absolutely blocked by the plugin. That is why the prompt rule also covers temporary files. Set `enforceWorkspaceWrite: false` to keep the directory move and prompt rule while leaving the Session's file policy unchanged; setting `moveWorkingDirectory: false` turns off the directory move, the policy tightening and the file-containment prompt together. Turning `enforceWorkspaceWrite` off later does not widen Sessions that were already tightened.
 
 ## Deleting from the sidebar
 
@@ -84,12 +93,14 @@ Edit `config` on the plugin's row in `cordis.patch.yml`:
 | `collectUploads` | boolean | `true` | Copy uploaded images and files into `上传文件/` |
 | `deleteFolderWithSession` | boolean | `true` | Remove the folder when the Session is permanently deleted |
 | `maxRenames` | number | `20` | Cap on title-driven folder renames per Session |
+| `enforceWorkspaceWrite` | boolean | `true` | Tighten a Session's `danger-full-access` file policy to `workspace-write` after its directory moves into the folder; never loosens `read-only` |
 
-With `moveWorkingDirectory: false` the plugin only creates folders and collects uploads; the Session keeps running at the Workspace root, so the other files it produces stay outside the folder.
+With `moveWorkingDirectory: false` the plugin only creates folders and collects uploads; the Session keeps running at its current directory, and neither the file-policy tightening nor the file-containment prompt is applied.
 
 ## Limitations
 
-- **New Sessions only.** Sessions that existed before the plugin was enabled have no folder; they get one at their next first step if they still sit at the Workspace root, and are otherwise left alone.
+- **Existing Sessions are picked up at their next step.** A Session that existed before the plugin was enabled gets its folder at its next first step, including one whose directory is elsewhere; `moveWorkingDirectory: false` leaves it where it is.
+- **The containment is policy plus instructions, not an OS jail.** See "Keeping every file inside the Session folder" for what `workspace-write` and the prompt rule can and cannot stop.
 - **A deletion only cascades within the same run.** See "folders left over from an earlier run".
 - **Upload copies cover image and file attachments in `user/message`.** Tool output and image offload are not copied — those files already land in the current working directory.
 - **The deletion cascade does not require any other plugin.** The sidebar's own delete entry, when some plugin provides one, goes through `workspaceRegistry.deleteSession`; the plugin uses that path when it exists and otherwise removes the located artifact itself and emits `api-session/removed`.
@@ -102,7 +113,8 @@ With `moveWorkingDirectory: false` the plugin only creates folders and collects 
 | Symptom | Check |
 |---|---|
 | No folder appears | Is the Workspace registered (`workspaceRegistry.list()`)? Is the Session a subagent? Is the plugin row `enabled`? |
-| Folder exists but the working directory did not move | At creation the Session was not at the Workspace root; the plugin deliberately leaves that alone. Check `moveWorkingDirectory` |
+| Folder exists but the working directory did not move | Is `moveWorkingDirectory` true? Was the `workingDirectory` service available? Did the move fail (check the plugin log — the prompt rule is suppressed until the directory is confirmed inside the folder) |
+| A file still lands outside the Session folder | A Session already running under the old plugin version needs a DSH restart and its next step to pick up the move and policy; check that `enforceWorkspaceWrite` and `moveWorkingDirectory` are true and that the Session is not `read-only`. DSH's `workspace-write` still has platform temporary areas and some executable tools can write fixed external paths — the prompt rule covers all of these only as model instructions |
 | Uploads are not in `上传文件/` | Did that message carry attachment blocks? Is the `attachments` service available (`fileHostPath`/`imageHostPath`)? |
 | The folder survives a deletion | It was archived, not deleted; the Harness restarted before that Session got its folder (see "folders left over from an earlier run"); or the marker was removed or altered — the plugin then skips removal by design and logs it |
 | Delete reports a non-JSON `404` after a DSH upgrade | Fixed in 1.0.3. The routes were read once from `webServer` at activation, so when the service was not ready yet they were never mounted and `/api` answered `not found`; on DSH 0.3 the handlers also still called the removed `connection.requestRejection`. 1.0.3 waits for `webServer` and uses `auth: 'required'` + owner Peer. Restart DSH after installing 1.0.3. |

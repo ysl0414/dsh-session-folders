@@ -5,7 +5,10 @@
  *
  * 1. The first time a Session is about to run (its first model step), the plugin
  *    creates `<workspace>/会话-<title>` and switches that Session's working
- *    directory into it. Everything the Session then produces lands inside.
+ *    directory into it — even if it was running somewhere else. Managed
+ *    Sessions are also confined to workspace-write, with that folder as the
+ *    workspace root, and the model is told to keep temporary and downloaded
+ *    files there too.
  * 2. Files the user attaches to that Session are copied into the folder's
  *    `上传文件/` subdirectory.
  * 3. When the Session is permanently deleted the folder goes with it; a folder
@@ -67,6 +70,7 @@ const DEFAULTS = {
   collectUploads: true,
   deleteFolderWithSession: true,
   maxRenames: 20,
+  enforceWorkspaceWrite: true,
 }
 
 /**
@@ -83,6 +87,7 @@ export const Config = schemaLib === undefined ? undefined : schemaLib.object({
   collectUploads: schemaLib.boolean().default(DEFAULTS.collectUploads).description('把会话中上传的图片与文件复制进 上传文件/。'),
   deleteFolderWithSession: schemaLib.boolean().default(DEFAULTS.deleteFolderWithSession).description('永久删除会话时一并删除它的文件夹。'),
   maxRenames: schemaLib.number().step(1).min(0).default(DEFAULTS.maxRenames).description('单个会话因标题变化重命名文件夹的次数上限。'),
+  enforceWorkspaceWrite: schemaLib.boolean().default(DEFAULTS.enforceWorkspaceWrite).description('把处于 danger-full-access 的会话限制为 workspace-write，只允许在该会话文件夹内写入（保留更严格的 read-only）。'),
 })
 
 /**
@@ -423,7 +428,9 @@ export function apply(ctx, rawConfig) {
   }
 
   /**
-   * Switch a Session that still runs at its Workspace root into its folder.
+   * Put the Session's working directory in its own folder. This also moves a
+   * Session that started elsewhere in the Workspace (or outside it): the folder
+   * is the Session's home, not merely an extra directory beside its work.
    * @param {object} session - the Session.
    * @param {object} agent - the live Agent performing the step.
    * @param {{folder: string, root: string}} entry - the Session's folder.
@@ -435,26 +442,118 @@ export function apply(ctx, rawConfig) {
     if (workingDirectory === undefined || typeof workingDirectory.set !== 'function') return
 
     const current = currentDirectory(session)
-    if (current === undefined) return
-    if (isInside(entry.folder, current)) return
-    if (current.toLowerCase() !== entry.root.toLowerCase()) {
-      // The Session runs somewhere other than its Workspace root, so it is
-      // deliberately left where it is. Reporting it matters: the folder exists
-      // but stays empty, and without this line the user would reasonably assume
-      // the Session's files are inside it.
+    if (current !== undefined && isInside(entry.folder, current)) return
+
+    try {
+      await workingDirectory.set(agent, entry.folder)
+      if (current !== undefined) {
+        ctx.logger?.info?.(
+          `[dsh-session-folders] 已将会话 ${String(session.id)} 的目录从 ${current} 切换到 ${entry.folder}`,
+        )
+      }
+    } catch (error) {
+      warn(`会话 ${String(session.id)} 的工作目录切换失败: ${String(error?.message ?? error)}`)
+    }
+  }
+
+  /**
+   * Keep the Session's DSH file policy at workspace-write or stricter. Moving
+   * the working directory alone is advisory: a Session left at
+   * danger-full-access can still write to the desktop, Downloads, or another
+   * Session's folder. workspace-write uses the Session's working directory as
+   * its root, so the policy is only changed once that directory is confirmed
+   * to be inside the Session's own folder.
+   * @param {object} session - the Session.
+   * @param {{folder: string}} entry - the Session's folder.
+   * @returns {void}
+   */
+  function enforceFolderSandbox(session, entry) {
+    if (!config.moveWorkingDirectory) return
+    if (!config.enforceWorkspaceWrite) return
+    const policy = ctx.get('sandboxPolicy')
+    if (policy === undefined || policy === null) return
+
+    let effective
+    try {
+      effective = policy.resolve?.({ session })?.mode
+    } catch (error) {
+      warn(`会话 ${String(session.id)} 的文件策略读取失败: ${String(error?.message ?? error)}`)
+      return
+    }
+    // read-only and workspace-write are already at least as strict as the
+    // setting this plugin asks for; never loosen an explicit read-only Session.
+    if (effective !== 'danger-full-access') return
+
+    const current = currentDirectory(session)
+    if (current === undefined || !isInside(entry.folder, current)) {
       warn(
-        `会话 ${String(session.id)} 的当前目录 ${current} 不在工作区根目录 ${entry.root}，`
-        + `已保留其目录；文件夹 ${entry.folder} 将只存放上传文件，不会自动收纳其它产物。`,
+        `会话 ${String(session.id)} 的目录 ${current ?? '(未知)'} 不在其文件夹 ${entry.folder} 内，`
+        + '未收紧文件策略；请检查工作目录切换是否失败。',
         String(session.id),
       )
       return
     }
-
     try {
-      await workingDirectory.set(agent, entry.folder)
+      session.append('sandbox/mode', { mode: 'workspace-write' })
     } catch (error) {
-      warn(`会话 ${String(session.id)} 的工作目录切换失败: ${String(error?.message ?? error)}`)
+      warn(`会话 ${String(session.id)} 的文件策略收紧失败: ${String(error?.message ?? error)}`)
     }
+  }
+
+  /**
+   * Find the folder a Session's prompt context should name. A subagent has no
+   * folder of its own; it uses the folder of its parent, or the known folder
+   * that currently contains its working directory.
+   * @param {object} session - the Session.
+   * @returns {string | undefined} an absolute folder path.
+   */
+  function folderForPrompt(session) {
+    if (!config.moveWorkingDirectory) return undefined
+    const known = folders.get(String(session?.id ?? ''))
+    if (known !== undefined) return known.folder
+    const parent = folders.get(String(session?.header?.parentSession ?? ''))
+    if (parent !== undefined) return parent.folder
+    const current = currentDirectory(session)
+    if (current === undefined) return undefined
+    for (const entry of folders.values()) {
+      if (isInside(entry.folder, current)) return entry.folder
+    }
+    return undefined
+  }
+
+  /**
+   * Tell the model, in the same prompt as the working-directory and sandbox
+   * facts, where every file it creates or downloads must go. The DSH sandbox
+   * enforces writes it controls; this context also covers temporary files and
+   * external programs whose own default directories are outside the sandbox.
+   * @param {object} systemPrompt - the systemPrompt service.
+   * @returns {() => void} the context disposer.
+   */
+  function registerPrompt(systemPrompt) {
+    if (systemPrompt === undefined || typeof systemPrompt.context !== 'function') {
+      return () => {}
+    }
+    const dispose = systemPrompt.context({
+      name: 'session-folders:containment',
+      order: 111,
+      interpolate: false,
+      text: (context) => {
+        const session = context?.agent?.session ?? context?.session
+        if (session === undefined || session === null) return ''
+        const folder = folderForPrompt(session)
+        if (folder === undefined) return ''
+        return [
+          '## 会话文件夹规则',
+          `本会话的专属文件夹是：${folder}`,
+          '- 本会话生成、下载、复制、导出、解压、转换以及处理过程中产生的所有文件，都必须保存在这个文件夹内（可在其中建立子目录）。',
+          '- 需要临时文件或临时目录时，在本会话文件夹内创建并使用，例如在 PowerShell 中把 TEMP、TMP、TMPDIR 指向该文件夹下的临时子目录；不要使用系统临时目录、下载目录、桌面或其它会话的文件夹。',
+          '- 保存 PPT、Word、Excel、图片、脚本、日志等产物时，路径必须位于上述文件夹内；不要把文件只写到工作区根目录。',
+          '- 如果任务需要修改该文件夹之外的现有文件，先说明当前会话只能在该文件夹内写入，请用户把文件复制进来或调整插件的目录限制设置；不要尝试绕过限制。',
+          '- 如果用户要求把新文件保存到该文件夹之外，先说明当前会话的文件规则，将文件保存到本会话文件夹内，并告知用户实际路径。',
+        ].join('\n')
+      },
+    })
+    return typeof dispose === 'function' ? dispose : () => {}
   }
 
   /**
@@ -795,16 +894,35 @@ export function apply(ctx, rawConfig) {
       const agent = payload?.agent
       if (session !== undefined && agent !== undefined && session !== null) {
         const sessionId = String(session.id ?? '')
-        if (sessionId !== '' && !isSubagentSession(session)) {
-          let entry = folders.get(sessionId)
-          if (entry === undefined) entry = await ensureFolder(session)
-          if (entry !== undefined) {
-            await adoptWorkingDirectory(session, agent, entry)
-            // Uploads are copied before the step that carries them runs, so the
-            // files are on disk by the time the model can refer to them.
-            const queue = pendingUploads.get(sessionId) ?? []
-            pendingUploads.delete(sessionId)
-            await collectUploads(entry.folder, queue)
+        if (sessionId !== '') {
+          if (!isSubagentSession(session)) {
+            let entry = folders.get(sessionId)
+            if (entry === undefined) entry = await ensureFolder(session)
+            if (entry !== undefined) {
+              await adoptWorkingDirectory(session, agent, entry)
+              // Moving the directory is only half the rule; a Session still at
+              // danger-full-access could write anywhere. Tighten it after the
+              // move so workspace-write is rooted at the Session's own folder.
+              enforceFolderSandbox(session, entry)
+              // Uploads are copied before the step that carries them runs, so the
+              // files are on disk by the time the model can refer to them.
+              const queue = pendingUploads.get(sessionId) ?? []
+              pendingUploads.delete(sessionId)
+              await collectUploads(entry.folder, queue)
+            }
+          } else {
+            // Subagents normally inherit their parent's working directory and
+            // sandbox override. Re-check anyway so a child cannot keep
+            // danger-full-access because of a composition that missed the
+            // delegation override.
+            const current = currentDirectory(session)
+            if (current !== undefined) {
+              for (const entry of folders.values()) {
+                if (!isInside(entry.folder, current)) continue
+                enforceFolderSandbox(session, entry)
+                break
+              }
+            }
           }
         }
       }
@@ -1406,6 +1524,9 @@ export function apply(ctx, rawConfig) {
   if (typeof ctx.inject === 'function') {
     ctx.inject(['webServer'], (webCtx) => {
       webCtx.effect(() => registerRoutes(webCtx.webServer), 'session-folders: routes')
+    })
+    ctx.inject(['systemPrompt'], (promptCtx) => {
+      promptCtx.effect(() => registerPrompt(promptCtx.systemPrompt), 'session-folders: prompt')
     })
   } else {
     const disposeRoutes = registerRoutes(ctx.get('webServer'))
