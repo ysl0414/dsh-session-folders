@@ -1,6 +1,6 @@
 /**
- * Containment test: a managed Session must run inside its own folder and must
- * not keep danger-full-access. Run: node test/containment.test.mjs
+ * Containment test: a managed Session runs inside its own folder; tightening
+ * its DSH sandbox policy is opt-in. Run: node test/containment.test.mjs
  */
 
 import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
@@ -136,7 +136,7 @@ async function makeWorld() {
 {
   const world = await makeWorld()
   const ctx = makeCtx(world)
-  const dispose = apply(ctx, {})
+  const dispose = apply(ctx, { enforceWorkspaceWrite: true })
   const session = makeSession(world, 'session-outside1', { cwd: world.workspace })
   const agent = { id: session.id, session }
   world.cwd.set(session.id, world.outside)
@@ -172,7 +172,7 @@ async function makeWorld() {
 {
   const world = await makeWorld()
   const ctx = makeCtx(world)
-  const dispose = apply(ctx, {})
+  const dispose = apply(ctx, { enforceWorkspaceWrite: true })
   const session = makeSession(world, 'session-readonly', { cwd: world.workspace })
   world.cwd.set(session.id, world.outside)
   world.modes.set(session.id, 'read-only')
@@ -194,7 +194,7 @@ async function makeWorld() {
 {
   const world = await makeWorld()
   const ctx = makeCtx(world)
-  const dispose = apply(ctx, {})
+  const dispose = apply(ctx, { enforceWorkspaceWrite: true })
   const session = makeSession(world, 'session-wwwrite1', { cwd: world.workspace })
   world.cwd.set(session.id, world.workspace)
   world.modes.set(session.id, 'workspace-write')
@@ -212,7 +212,7 @@ async function makeWorld() {
 {
   const world = await makeWorld()
   const ctx = makeCtx(world)
-  const dispose = apply(ctx, {})
+  const dispose = apply(ctx, { enforceWorkspaceWrite: true })
   const session = makeSession(world, 'session-inside1', { cwd: world.workspace })
   const own = join(world.workspace, '会话-inside1')
   await mkdir(own, { recursive: true })
@@ -239,7 +239,7 @@ async function makeWorld() {
 {
   const world = await makeWorld()
   const ctx = makeCtx(world)
-  const dispose = apply(ctx, {})
+  const dispose = apply(ctx, { enforceWorkspaceWrite: true })
   const parent = makeSession(world, 'session-parent1', { cwd: world.workspace })
   const parentAgent = { id: parent.id, session: parent }
   world.cwd.set(parent.id, world.workspace)
@@ -275,7 +275,7 @@ async function makeWorld() {
 {
   const world = await makeWorld()
   const ctx = makeCtx(world)
-  const dispose = apply(ctx, { moveWorkingDirectory: false })
+  const dispose = apply(ctx, { moveWorkingDirectory: false, enforceWorkspaceWrite: true })
   const session = makeSession(world, 'session-nomove1', { cwd: world.workspace })
   const agent = { id: session.id, session }
   world.cwd.set(session.id, world.workspace)
@@ -311,6 +311,32 @@ async function makeWorld() {
   const prompt = world.promptContext?.text({ agent, session }) ?? ''
   check('the containment prompt still applies with the sandbox opt-out',
     prompt.includes(join(world.workspace, '会话-sbx')), prompt)
+  dispose()
+  await rm(world.root, { recursive: true, force: true })
+}
+
+// --- 8. The default moves the directory but leaves the Session's policy ----
+{
+  const world = await makeWorld()
+  const ctx = makeCtx(world)
+  const dispose = apply(ctx, {})
+  const session = makeSession(world, 'session-default', { cwd: world.workspace })
+  const agent = { id: session.id, session }
+  world.cwd.set(session.id, world.outside)
+  world.modes.set(session.id, 'danger-full-access')
+
+  await runStep(ctx, agent)
+  check('the default still moves the directory into the folder',
+    world.cwd.get(session.id) === join(world.workspace, '会话-default'),
+    String(world.cwd.get(session.id)))
+  check('the default leaves danger-full-access alone',
+    world.modes.get(session.id) === 'danger-full-access', String(world.modes.get(session.id)))
+  check('the default appends no sandbox/mode event',
+    !world.events.some((event) => event.id === session.id && event.type === 'sandbox/mode'),
+    JSON.stringify(world.events))
+  const prompt = world.promptContext?.text({ agent, session }) ?? ''
+  check('the default still applies the file-containment prompt',
+    prompt.includes(join(world.workspace, '会话-default')), prompt)
   dispose()
   await rm(world.root, { recursive: true, force: true })
 }

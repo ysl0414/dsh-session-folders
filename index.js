@@ -5,10 +5,12 @@
  *
  * 1. The first time a Session is about to run (its first model step), the plugin
  *    creates `<workspace>/会话-<title>` and switches that Session's working
- *    directory into it — even if it was running somewhere else. Managed
- *    Sessions are also confined to workspace-write, with that folder as the
- *    workspace root, and the model is told to keep temporary and downloaded
- *    files there too.
+ *    directory into it — even if it was running somewhere else, and the
+ *    model is told to keep temporary and downloaded files there too. When
+ *    `enforceWorkspaceWrite` is enabled explicitly, the Session is also
+ *    confined to workspace-write with that folder as the workspace root;
+ *    that policy override is off by default so DSH's own per-Session
+ *    permission choice is respected.
  * 2. Files the user attaches to that Session are copied into the folder's
  *    `上传文件/` subdirectory.
  * 3. When the Session is permanently deleted the folder goes with it; a folder
@@ -70,7 +72,7 @@ const DEFAULTS = {
   collectUploads: true,
   deleteFolderWithSession: true,
   maxRenames: 20,
-  enforceWorkspaceWrite: true,
+  enforceWorkspaceWrite: false,
 }
 
 /**
@@ -87,7 +89,7 @@ export const Config = schemaLib === undefined ? undefined : schemaLib.object({
   collectUploads: schemaLib.boolean().default(DEFAULTS.collectUploads).description('把会话中上传的图片与文件复制进 上传文件/。'),
   deleteFolderWithSession: schemaLib.boolean().default(DEFAULTS.deleteFolderWithSession).description('永久删除会话时一并删除它的文件夹。'),
   maxRenames: schemaLib.number().step(1).min(0).default(DEFAULTS.maxRenames).description('单个会话因标题变化重命名文件夹的次数上限。'),
-  enforceWorkspaceWrite: schemaLib.boolean().default(DEFAULTS.enforceWorkspaceWrite).description('把处于 danger-full-access 的会话限制为 workspace-write，只允许在该会话文件夹内写入（保留更严格的 read-only）。'),
+  enforceWorkspaceWrite: schemaLib.boolean().default(DEFAULTS.enforceWorkspaceWrite).description('（默认关闭）开启后把处于 danger-full-access 的会话限制为 workspace-write，只允许在该会话文件夹内写入（保留更严格的 read-only）。'),
 })
 
 /**

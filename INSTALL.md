@@ -14,7 +14,7 @@
 4. 插件列表里出现「会话文件夹」即成功
 5. **重启 DSH**（首次安装后建议重启，让 Host 与 Client 两侧都完成加载）
 
-验证：新建一个会话并发送一条消息，工作区根目录应出现 `会话-<标题>` 文件夹，会话的工作目录在该文件夹内，系统提示中声明只能在该文件夹内写入，文件策略由 `danger-full-access` 收紧为 `workspace-write`（只读会话保持只读）。
+验证：新建一个会话并发送一条消息，工作区根目录应出现 `会话-<标题>` 文件夹，会话的工作目录在该文件夹内，系统提示中声明只能在该文件夹内写入。默认不改会话权限；只有显式设置 `enforceWorkspaceWrite: true` 后，才会把 `danger-full-access` 收紧为 `workspace-write`（只读会话保持只读）。
 
 ---
 
@@ -28,10 +28,10 @@
 npm pack ./dsh-session-folders
 ```
 
-得到 `dsh-session-folders-1.0.5.tgz`。对方收到后：
+得到 `dsh-session-folders-1.0.6.tgz`。对方收到后：
 
 ```bash
-dsh plugin --profile <profile名> add ./dsh-session-folders-1.0.5.tgz
+dsh plugin --profile <profile名> add ./dsh-session-folders-1.0.6.tgz
 ```
 
 然后重启 DSH。
@@ -77,14 +77,14 @@ dsh plugin --profile <profile名> add dsh-session-folders
 ## 安装后的默认行为
 
 - 新建会话 → 在该会话所属工作区根目录下创建 `会话-<标题>`
-- 会话第一次真正执行时 → 工作目录切入该文件夹（即使原来在其它目录也会迁入），文件策略从 `danger-full-access` 收紧为 `workspace-write`，只读会话保持只读
+- 会话第一次真正执行时 → 工作目录切入该文件夹（即使原来在其它目录也会迁入）；默认保留 DSH 为会话记录的权限，不会自动收紧。需要硬限制时再把 `enforceWorkspaceWrite` 设为 `true`，它会将 `danger-full-access` 收紧为 `workspace-write`，只读会话保持只读
 - 之后的每一步 → 系统提示持续要求本会话生成、下载、复制、导出、解压、转换以及临时文件都保存在该文件夹内
 - 上传的图片/文件 → 另存一份到文件夹内的 `上传文件/`
 - 右键会话 → 「删除会话与文件夹…」→ 二次确认后一并删除
 
 **注意**：右键菜单里的删除是**永久删除**，不走回收站，删除前请确认。
 
-文件限制由两层组成：DSH 文件策略与系统提示规则。DSH 的 `workspace-write` 仍可能允许平台临时区，忽略工作目录、直接写固定外部路径的程序无法被插件绝对禁止，因此提示规则也要求把临时文件放进会话文件夹。子代理不建自己的文件夹，但共享母会话的文件夹和限制。
+文件限制由系统提示规则与可选的 DSH 文件策略组成。默认只启用提示规则；开启 `enforceWorkspaceWrite` 后才增加 DSH 的硬限制（`workspace-write`）。DSH 的 `workspace-write` 仍可能允许平台临时区，忽略工作目录、直接写固定外部路径的程序无法被插件绝对禁止，因此提示规则也要求把临时文件放进会话文件夹。子代理不建自己的文件夹，但共享母会话的文件夹和限制。
 
 ---
 
@@ -100,9 +100,9 @@ dsh plugin --profile <profile名> add dsh-session-folders
 | `collectUploads` | `true` | 是否收纳上传文件 |
 | `deleteFolderWithSession` | `true` | 删除会话时是否连带删文件夹 |
 | `maxRenames` | `20` | 随标题改名的次数上限 |
-| `enforceWorkspaceWrite` | `true` | 工作目录进入会话文件夹后，把 `danger-full-access` 收紧为 `workspace-write`；不会放宽只读会话 |
+| `enforceWorkspaceWrite` | `false` | 显式开启后，工作目录进入会话文件夹后把 `danger-full-access` 收紧为 `workspace-write`；不会放宽只读会话 |
 
-`moveWorkingDirectory: false` 会同时关闭目录迁移、文件策略收紧和文件归位提示，只保留建文件夹与上传文件收纳。`enforceWorkspaceWrite: false` 只关闭策略收紧，目录迁移与提示规则仍生效。事后关闭 `enforceWorkspaceWrite` 不会把已收紧的会话放宽。
+`moveWorkingDirectory: false` 会同时关闭目录迁移、文件策略收紧和文件归位提示，只保留建文件夹与上传文件收纳。`enforceWorkspaceWrite` 默认关闭；显式设为 `true` 才会追加策略收紧，目录迁移与提示规则仍生效。事后关闭它不会把已收紧的会话放宽。
 
 ---
 
@@ -113,7 +113,8 @@ dsh plugin --profile <profile名> add dsh-session-folders
 | 插件列表里看不到 | 确认选的是 `dsh-session-folders` 文件夹本身，不是它的上级目录；`package.json` 必须在该文件夹根下 |
 | 装了但没建文件夹 | 重启 DSH；确认会话所在工作区已登记；子代理会话不建文件夹（设计如此） |
 | 右键没有「删除会话与文件夹…」 | 需要重启 DSH 让 Client 半加载；确认插件处于启用状态 |
-| 文件没有落在会话文件夹内 | 确认插件已升级到 1.0.5 并重启 DSH，该会话在重启后至少执行过一步；确认 `moveWorkingDirectory`、`enforceWorkspaceWrite` 为 `true`，会话不是只读；检查插件日志中的目录切换或策略收紧失败警告。DSH 的 `workspace-write` 仍可能允许平台临时区，某些程序也可能忽略工作目录直接写固定路径，提示规则只能约束模型而不拦截程序 |
+| 文件没有落在会话文件夹内 | 确认插件已升级到 1.0.6 并重启 DSH，该会话在重启后至少执行过一步；确认 `moveWorkingDirectory` 为 `true`；需要硬限制时再确认 `enforceWorkspaceWrite` 已显式设为 `true`（默认关闭），会话不是只读；检查插件日志中的目录切换或策略收紧失败警告。DSH 的 `workspace-write` 仍可能允许平台临时区，某些程序也可能忽略工作目录直接写固定路径，提示规则只能约束模型而不拦截程序 |
+| 新会话权限自动变成 `workspace-write` | 1.0.5 默认在每一步把 `danger-full-access` 收紧，1.0.6 已改为默认关闭 `enforceWorkspaceWrite`，也只在你显式开启后才收紧。升级后需重启 DSH；已经收紧过的会话不会被新版自动放宽，请在 DSH 里把该会话权限改回去 |
 | 改了代码但没生效 | **必须重启 DSH**。DSH 用原生 ESM `import()`，模块缓存不重启清不掉；禁用/启用或重装都无效 |
 | 右键删除提示「接口返回了非 JSON 响应（400）」 | 这是 1.0.0 的已知缺陷，1.0.1 已修复。原因是插件重载时旧路由未被释放，新路由注册失败（Web server 对重复路径直接抛错），于是一个坏掉的旧 handler 一直占着路径。1.0.1 会在注册前主动接管同路径，重载不再残留。升级后需重启 DSH |
 | 右键删除提示「接口返回了非 JSON 响应（404）」 | 1.0.2 在 DSH 0.3 上有两处不兼容，1.0.3 已修复：一是三条路由在插件激活时只读取一次 `webServer`，若当时该服务尚未就绪就永远不会注册，`/api` 回退会返回纯文本 `not found`（404）；二是路由未声明 `auth: 'required'`，仍调用 0.3 已移除的 `connection.requestRejection`。1.0.3 改为等 `webServer` 就绪后再注册，并迁移到 `auth: 'required'` + owner Peer 准入。升级后需重启 DSH |
